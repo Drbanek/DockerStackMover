@@ -1,6 +1,8 @@
 from ..core import *
 from .general import *
-from .proxy import sync_stack_proxy, remove_stack_proxy, activate_stack_proxy_tls, verify_stack_proxy_tls
+from ..dns_cutover import plan_dns_cutover, apply_dns_change, DNS_PROPAGATION_TIMEOUT
+from ..recovery import fail_migration, project_containers
+from .proxy import sync_stack_proxy, activate_stack_proxy_tls, verify_stack_proxy_tls
 
 def _resolve_public_a(host, resolver):
     import socket
@@ -13,7 +15,7 @@ def _resolve_public_a(host, resolver):
 
 
 async def migration_worker(job):
-    stack_id = job["stack_id"]; target_id = job["target_id"]; source_stopped = False; created_volumes = []; dns_changes = []; target_proxy_configured = False
+    stack_id = job["stack_id"]; target_id = job["target_id"]; created_volumes = []; dns_changes = []
     try:
         job["status"] = "running"; persist_job(job); job_step(job, "Příprava", "running", "Načítám zdroj a cíl")
         detail = await build_detail(stack_id); endpoints = await get_endpoints(); stacks = await get_stacks(); source_id = detail["stack"]["endpoint_id"]
@@ -23,6 +25,7 @@ async def migration_worker(job):
         if int(target_id) not in {int(e["Id"]) for e in migration_endpoints(endpoints)}: raise RuntimeError("Target endpoint is not enabled for migrations")
         job_step(job, "Příprava", "ok", detail["stack"]["endpoint"] + " → " + target["Name"]); job_step(job, "Kontrola kolizí", "running", "Opakuji bezpečnostní kontroly před změnou")
         if any(s.get("EndpointId") == target_id and s.get("Name") == detail["stack"]["name"] for s in stacks): raise RuntimeError("Target stack already exists")
+        if await project_containers(target_id, detail["stack"]["name"]): raise RuntimeError("Na cíli už běží nebo zůstaly kontejnery projektu " + detail["stack"]["name"])
         for volume in detail["volumes"]:
             r = await docker_request(target_id, "GET", "/volumes/" + volume["name"])
             if r.status_code == 200: raise RuntimeError("Target volume already exists: " + volume["name"])
@@ -83,11 +86,22 @@ async def migration_worker(job):
                         replace_managed=True,
                     )
                     rewritten_ports += 1
+        dns_plan = await plan_dns_cutover(detail["domains"], source_id, target_id)
         env = source_stack.get("Env") or []
         collision_message = "Cíl je volný"
         if rewritten_ports: collision_message += " · host bind IP: " + source_host_ip + " → " + target_host_ip + " (" + str(rewritten_ports) + "×)"
         job_step(job, "Kontrola kolizí", "ok", collision_message); job_step(job, "Zastavení zdroje", "running", "Zastavuji stack pro konzistentní kopii dat")
-        await stop_stack(stack_id, source_id); source_stopped = True; await asyncio.sleep(3); job_step(job, "Zastavení zdroje", "ok", "Zdrojový stack je zastaven")
+        # Persisted before every change, so recovery can undo it even after a DSM restart.
+        ctx = job["context"] = {
+            "stack_id": stack_id, "stack_name": detail["stack"]["name"], "source_id": source_id, "target_id": target_id,
+            "domains": detail["domains"], "source_volumes": [v["name"] for v in detail["volumes"]],
+            "source_running": [c["Id"] for c in await project_containers(source_id, detail["stack"]["name"]) if c.get("State") == "running"],
+            # A stack that was already inactive must not be started by a rollback.
+            "source_stopped": int(source_stack.get("Status") or 0) == 1, "snapshot_volumes": [], "snapshot_done": False, "created_volumes": created_volumes,
+            "target_create_started": False, "target_stack_id": None, "target_proxy_started": False, "dns_changes": dns_changes,
+        }
+        persist_job(job)
+        await stop_stack(stack_id, source_id); await asyncio.sleep(3); job_step(job, "Zastavení zdroje", "ok", "Zdrojový stack je zastaven")
         volume_sizes = {}
         for volume in detail["volumes"]:
             measured = await volume_size_mb(source_id, volume["name"])
@@ -102,6 +116,7 @@ async def migration_worker(job):
             backup_id = uuid.uuid4().hex[:12]
             for volume in detail["volumes"]:
                 backup_name = "dsm-backup-" + backup_id + "-" + volume["name"]
+                ctx["snapshot_volumes"].append(backup_name); persist_job(job)
                 await create_volume(source_id, backup_name, volume.get("driver") or "local")
                 async def snapshot_progress(mb, volume_name=volume["name"]):
                     completed_mb = sum(volume_sizes.get(v["name"], 0) for v in detail["volumes"] if v["name"] != volume_name and any(b["source"] == v["name"] for b in backup_volumes))
@@ -110,10 +125,12 @@ async def migration_worker(job):
                 copy_info = await copy_volume(source_id, source_id, volume["name"], backup_name, snapshot_progress)
                 backup_volumes.append({"source": volume["name"], "backup": backup_name, "transport": copy_info.get("transport","node-local")})
             setting_set("backup:" + backup_id, json.dumps({"id":backup_id,"created_at":utcnow(),"stack":detail["stack"],"volumes":backup_volumes,"domains":detail["domains"],"stack_file":stack_file,"type":"pre-migration-volume-snapshot"}))
+            ctx["snapshot_done"] = True
             job_step(job, "Snapshot před migrací", "ok", str(len(backup_volumes)) + " volume snapshot(y) vytvořeny lokálně na zdrojovém NODE · " + backup_id, {"current_mb": total_volume_mb, "total_mb": total_volume_mb, "progress_kind": "snapshot"})
         for volume in detail["volumes"]:
             step_name = "Volume: " + volume["name"]; job_step(job, step_name, "running", "Vytvářím volume na cíli")
-            await create_volume(target_id, volume["name"], volume.get("driver") or "local"); created_volumes.append(volume["name"])
+            created_volumes.append(volume["name"]); persist_job(job)
+            await create_volume(target_id, volume["name"], volume.get("driver") or "local")
             source_cfg = get_endpoint_settings().get(int(source_id), {}); target_cfg = get_endpoint_settings().get(int(target_id), {})
             same_site = bool(source_cfg.get("site")) and str(source_cfg.get("site")).strip().upper() == str(target_cfg.get("site") or "").strip().upper()
             planned_transport = "LAN NODE → NODE" if same_site else "WireGuard NODE → NODE"
@@ -137,7 +154,9 @@ async def migration_worker(job):
         job["debug_target_host_ip"] = target_mgmt if 'target_mgmt' in locals() else ""
         persist_job(job)
         job_step(job, "Vytvoření stacku", "running", "Vytvářím stack na " + target["Name"] + " · target WG " + (target_mgmt or "?"))
+        ctx["target_create_started"] = True; persist_job(job)
         created = await create_target_stack(target_id, detail["stack"]["name"], stack_file, env); target_stack_id = created.get("Id")
+        ctx["target_stack_id"] = target_stack_id
         job_step(job, "Vytvoření stacku", "ok", "Portainer stack ID: " + str(target_stack_id)); job_step(job, "Ověření cíle", "running", "Čekám na spuštění a healthcheck cílových kontejnerů · timeout 120 s")
         deadline = asyncio.get_running_loop().time() + 120; migrated = []; last_state = "Kontejnery zatím nejsou vytvořené"
         while asyncio.get_running_loop().time() < deadline:
@@ -160,23 +179,19 @@ async def migration_worker(job):
         else: raise RuntimeError("Target health timeout after 120 s: " + last_state)
         if detail["domains"]:
             job_step(job, "Proxy cutover", "running", "Připravuji Traefik route na cílovém site přes LAN/DATA síť")
+            ctx["target_proxy_started"] = True; persist_job(job)
             proxy_result = await sync_stack_proxy(detail, target_id)
-            target_proxy_configured = bool(proxy_result.get("configured"))
             job_step(job, "Proxy cutover", "ok", "Traefik připraven · backend " + str(proxy_result.get("lan_ip")) + " · " + str(proxy_result.get("domains")) + " domén(a)")
-        settings = get_endpoint_settings(); source_public_ip = settings.get(int(source_id), {}).get("public_ip", ""); target_public_ip = settings.get(int(target_id), {}).get("public_ip", "")
-        if detail["domains"] and vas_hosting_enabled() and source_public_ip and target_public_ip and source_public_ip != target_public_ip:
-            job_step(job, "DNS cutover", "running", "Přepínám A záznamy " + source_public_ip + " → " + target_public_ip)
-            for domain in detail["domains"]:
-                host = domain.get("host")
-                if not host: continue
-                zone, record = await vas_find_a_record(host)
-                if record.get("content") != source_public_ip:
-                    raise RuntimeError("DNS safety check failed for " + host + ": current A record is " + str(record.get("content")) + ", expected " + source_public_ip)
-                change = {"provider": "vas-hosting", "zone": zone, "record_id": record["id"], "host": host, "type": "A", "old_content": record.get("content"), "new_content": target_public_ip, "ttl": int(record.get("ttl") or 60)}
-                await vas_update_a_record(zone, record["id"], host, target_public_ip, min(change["ttl"], 60)); dns_changes.append(change)
-            job_step(job, "DNS cutover", "ok", str(len(dns_changes)) + " A záznam(y) přepnuty na " + target_public_ip + " · TTL do potvrzení max. 60 s")
+        if dns_plan["needed"]:
+            target_public_ip = get_endpoint_settings()[int(target_id)]["public_ip"]
+            job_step(job, "DNS cutover", "running", "Přepínám DNS " + dns_plan["reason"])
+            # Copying can take hours; make sure DNS still looks as it did at the start.
+            for change in (await plan_dns_cutover(detail["domains"], source_id, target_id))["changes"]:
+                dns_changes.append(change); persist_job(job)
+                await apply_dns_change(change, "new_content", min(change["ttl"], 60))
+            job_step(job, "DNS cutover", "ok", " · ".join(c["host"] + " → " + c["new_content"] for c in dns_changes) + " · TTL do potvrzení max. 60 s")
             job_step(job, "DNS propagace", "running", "Čekám, až veřejné DNS resolvery vrátí " + target_public_ip)
-            dns_deadline = asyncio.get_running_loop().time() + 300
+            dns_deadline = asyncio.get_running_loop().time() + DNS_PROPAGATION_TIMEOUT
             pending_dns = []
             while asyncio.get_running_loop().time() < dns_deadline:
                 pending_dns = []
@@ -196,68 +211,29 @@ async def migration_worker(job):
                 job_step(job, "DNS propagace", "running", "Čekám: " + " · ".join(pending_dns[:4]))
                 await asyncio.sleep(5)
             if pending_dns:
-                raise RuntimeError("DNS propagation timeout after 300 s: " + " · ".join(pending_dns[:6]))
+                raise RuntimeError("DNS propagation timeout after " + str(DNS_PROPAGATION_TIMEOUT) + " s: " + " · ".join(pending_dns[:6]))
             job_step(job, "DNS propagace", "ok", "Cloudflare i Google vrací " + target_public_ip)
             job_step(job, "SSL certifikát", "running", "DNS je na cíli · aktivuji TLS router a čekám na Let's Encrypt")
             await activate_stack_proxy_tls(detail, target_id)
             ssl_result = await verify_stack_proxy_tls(detail, target_id, timeout=120)
             job_step(job, "SSL certifikát", "ok", str(ssl_result.get("domains")) + " domén(a) má platný certifikát pro cílový PROXY")
         elif detail["domains"]:
-            reason = "stejná veřejná IP" if source_public_ip and source_public_ip == target_public_ip else "DNS provider/Public IP není nakonfigurován"
-            job_step(job, "DNS cutover", "ok", "Beze změny · " + reason)
+            job_step(job, "DNS cutover", "ok", "Beze změny · " + dns_plan["reason"])
         job["status"] = "success"; job["result"] = {"stack": detail["stack"]["name"], "source": detail["stack"]["endpoint"], "source_endpoint_id": source_id, "source_stack_id": stack_id, "target": target["Name"], "target_endpoint_id": target_id, "target_stack_id": target_stack_id, "volumes": created_volumes, "source_volumes": [v["name"] for v in detail["volumes"]], "source_state": "stopped-retained", "dns_changes": dns_changes, "backup_volumes": backup_volumes if 'backup_volumes' in locals() else []}; persist_job(job)
     except Exception as exc:
         import traceback
-        error_type = type(exc).__name__
-        error_text = str(exc).strip()
-        error_detail = error_type + (": " + error_text if error_text else ": " + repr(exc))
-        error_traceback = traceback.format_exc()
-        job["status"] = "rollback"
-        job["error"] = error_detail
+        error_text = str(getattr(exc, "detail", "") or exc).strip()
         # Keep the traceback in the migration result for diagnostics without
         # exposing it in the normal UI. persist_job stores result_json.
-        job["result"] = {"diagnostic_traceback": error_traceback}
-        persist_job(job)
-        for step in reversed(job["steps"]):
-            if step["state"] == "running":
-                step["state"] = "error"
-                step["message"] = error_detail
-                break
-        if source_stopped:
-            job_step(job, "Rollback zdroje", "running", "Migrace selhala, vracím zdroj do provozu")
-            try:
-                await start_stack(stack_id, source_id); await asyncio.sleep(5)
-                settings = get_endpoint_settings()
-                source_site = (settings.get(int(source_id), {}).get("site") or "").strip().upper()
-                target_site = (settings.get(int(target_id), {}).get("site") or "").strip().upper()
-                if detail.get("domains"):
-                    proxy_result = await sync_stack_proxy(detail, source_id)
-                    if not proxy_result.get("configured"):
-                        raise RuntimeError("Rollback proxy restore did not produce a Traefik configuration")
-                rollback_errors = []
-                # DNS is the traffic switch: restore it first. Cleanup failures must
-                # never prevent DNS rollback.
-                for change in reversed(dns_changes):
-                    try:
-                        await vas_update_a_record(change["zone"], change["record_id"], change["host"], change["old_content"], change["ttl"])
-                    except Exception as dns_exc:
-                        rollback_errors.append("DNS " + change["host"] + ": " + str(dns_exc))
-                if target_proxy_configured and target_site and target_site != source_site:
-                    try:
-                        await remove_stack_proxy(detail["stack"]["name"], target_site)
-                    except Exception as proxy_exc:
-                        rollback_errors.append("target PROXY cleanup: " + str(proxy_exc))
-                if rollback_errors:
-                    raise RuntimeError("Rollback částečně selhal: " + " · ".join(rollback_errors))
-                job_step(job, "Rollback zdroje", "ok", "Zdrojový stack byl znovu spuštěn" + (" a DNS vráceno" if dns_changes else ""))
-            except Exception as rollback_exc: job_step(job, "Rollback zdroje", "error", "Rollback selhal: " + str(rollback_exc))
-        job["status"] = "failed"; persist_job(job); release_stack_lock(job["stack_id"], job["id"])
+        job["result"] = {"diagnostic_traceback": traceback.format_exc()}
+        await fail_migration(job, type(exc).__name__ + ": " + (error_text or repr(exc)))
 
 @app.post("/api/stacks/{stack_id}/migrate/{target_id}")
 async def migrate(stack_id: int, target_id: int, session=Depends(require_csrf)):
     if "migrations" not in user_permissions(session.get("user","")): raise HTTPException(403,"Permission denied")
     active = next((j for j in load_recent_jobs(100) if j["stack_id"] == stack_id and j["status"] in ("queued", "running", "rollback")), None)
     if active: return {"job_id": active["id"], "status": active["status"]}
+    if stack_id in active_backups: raise HTTPException(409, "Právě probíhá snapshot tohoto stacku")
     job = new_job(stack_id, target_id); asyncio.create_task(migration_worker(job)); return {"job_id": job["id"], "status": job["status"]}
 
 @app.post("/api/login")

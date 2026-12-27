@@ -21,6 +21,10 @@ jobs:
           python-version: '3.13'
       - name: Compile Python
         run: python -m compileall -q app
+      - name: Run tests
+        run: |
+          pip install -q -r requirements.txt pytest==9.1.1
+          python -m pytest -q
       - name: Validate installer shell scripts
         run: bash -n install.sh install/bootstrap.sh install/wireguard-hub.sh
       - name: Validate Compose

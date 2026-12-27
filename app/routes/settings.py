@@ -174,6 +174,8 @@ async def update_status(session=Depends(require_permission("admin"))):
 async def update_dsm(session=Depends(require_csrf)):
     if "admin" not in user_permissions(session.get("user","")):
         raise HTTPException(403, "Permission denied")
+    if active_migration_ids() or active_backups:
+        raise HTTPException(409, "Právě probíhá migrace nebo snapshot. Aktualizaci spusť až po dokončení.")
     if not os.path.exists("/host-tools/update-dsm"):
         raise HTTPException(409, "Host update helper není nainstalován. Spusť jednou aktuální install.sh na MGMT.")
     req = Path("/host-requests/update-request")

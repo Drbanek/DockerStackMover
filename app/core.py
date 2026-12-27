@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "2.2.33"
+APP_VERSION = "2.2.34"
 import re
 import httpx
 import asyncio
@@ -10,11 +10,18 @@ import sqlite3
 import secrets
 import hashlib
 import hmac
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import HTMLResponse, Response
 
-app = FastAPI(title="DC1 Mover")
+@asynccontextmanager
+async def lifespan(_app):
+    from .recovery import recover_interrupted_migrations
+    recover_interrupted_migrations()
+    yield
+
+app = FastAPI(title="DC1 Mover", lifespan=lifespan)
 
 PORTAINER_URL = os.getenv("PORTAINER_URL", "").rstrip("/")
 PORTAINER_TOKEN = os.getenv("PORTAINER_TOKEN", "")
@@ -23,7 +30,7 @@ headers = {"X-API-Key": PORTAINER_TOKEN}
 VAS_HOSTING_API_KEY = os.getenv("VAS_HOSTING_API_KEY", "").strip()
 VAS_HOSTING_API_URL = os.getenv("VAS_HOSTING_API_URL", "https://portal.vas-hosting.cz/api/v1").rstrip("/")
 
-DB_PATH = "/data/mover.db"
+DB_PATH = os.getenv("MOVER_DB_PATH", "/data/mover.db")
 MOVER_USER = os.getenv("MOVER_USER", "admin")
 MOVER_PASSWORD = os.getenv("MOVER_PASSWORD", "")
 SESSION_SECRET = os.getenv("MOVER_SESSION_SECRET", "")
@@ -75,6 +82,7 @@ def require_csrf(request: Request, session=Depends(current_session)):
     return session
 
 migration_jobs = {}
+active_backups = set()
 
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
@@ -100,6 +108,8 @@ def init_db():
                 updated_at TEXT NOT NULL
             )
         """)
+        if "context_json" not in {row["name"] for row in conn.execute("PRAGMA table_info(migrations)").fetchall()}:
+            conn.execute("ALTER TABLE migrations ADD COLUMN context_json TEXT")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS migration_locks (
                 stack_id INTEGER PRIMARY KEY,
@@ -306,18 +316,18 @@ def persist_job(job):
     now = utcnow(); job["updated_at"] = now; job.setdefault("created_at", now)
     with db() as conn:
         conn.execute("""
-            INSERT INTO migrations (id, stack_id, target_id, status, steps_json, result_json, error, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO migrations (id, stack_id, target_id, status, steps_json, result_json, error, created_at, updated_at, context_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET status=excluded.status, steps_json=excluded.steps_json,
-            result_json=excluded.result_json, error=excluded.error, updated_at=excluded.updated_at
-        """, (job["id"], job["stack_id"], job["target_id"], job["status"], json.dumps(job.get("steps", [])), json.dumps(job.get("result")) if job.get("result") is not None else None, job.get("error"), job["created_at"], job["updated_at"]))
+            result_json=excluded.result_json, error=excluded.error, updated_at=excluded.updated_at, context_json=excluded.context_json
+        """, (job["id"], job["stack_id"], job["target_id"], job["status"], json.dumps(job.get("steps", [])), json.dumps(job.get("result")) if job.get("result") is not None else None, job.get("error"), job["created_at"], job["updated_at"], json.dumps(job["context"]) if job.get("context") else None))
 
 def load_job(job_id):
     if job_id in migration_jobs: return migration_jobs[job_id]
     with db() as conn:
         row = conn.execute("SELECT * FROM migrations WHERE id = ?", (job_id,)).fetchone()
     if not row: return None
-    job = {"id": row["id"], "stack_id": row["stack_id"], "target_id": row["target_id"], "status": row["status"], "steps": json.loads(row["steps_json"] or "[]"), "result": json.loads(row["result_json"]) if row["result_json"] else None, "error": row["error"], "created_at": row["created_at"], "updated_at": row["updated_at"]}
+    job = {"id": row["id"], "stack_id": row["stack_id"], "target_id": row["target_id"], "status": row["status"], "steps": json.loads(row["steps_json"] or "[]"), "result": json.loads(row["result_json"]) if row["result_json"] else None, "error": row["error"], "created_at": row["created_at"], "updated_at": row["updated_at"], "context": json.loads(row["context_json"]) if row["context_json"] else None}
     migration_jobs[job_id] = job
     return job
 
@@ -325,6 +335,11 @@ def load_recent_jobs(limit=50):
     with db() as conn:
         rows = conn.execute("SELECT id FROM migrations ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
     return [load_job(row["id"]) for row in rows]
+
+def active_migration_ids(stack_id=None):
+    with db() as conn:
+        rows = conn.execute("SELECT id, stack_id FROM migrations WHERE status IN ('queued','running','rollback')").fetchall()
+    return [r["id"] for r in rows if stack_id is None or int(r["stack_id"]) == int(stack_id)]
 
 def new_job(stack_id, target_id):
     job_id = uuid.uuid4().hex
@@ -636,17 +651,17 @@ async def get_stack_file(stack_id):
 
 async def stop_stack(stack_id, endpoint_id):
     async with client() as c:
-        r = await c.post("/api/stacks/" + str(stack_id) + "/stop", params={"endpointId": endpoint_id})
+        r = await c.post("/api/stacks/" + str(stack_id) + "/stop", params={"endpointId": endpoint_id}, timeout=300)
         if r.status_code not in (200, 204): raise HTTPException(r.status_code, "Cannot stop source stack: " + r.text)
 
 async def start_stack(stack_id, endpoint_id):
     async with client() as c:
-        r = await c.post("/api/stacks/" + str(stack_id) + "/start", params={"endpointId": endpoint_id})
+        r = await c.post("/api/stacks/" + str(stack_id) + "/start", params={"endpointId": endpoint_id}, timeout=300)
         if r.status_code not in (200, 204): raise HTTPException(r.status_code, "Cannot start source stack: " + r.text)
 
 async def create_target_stack(target_id, name, stack_file, env):
     async with client() as c:
-        r = await c.post("/api/stacks/create/standalone/string", params={"endpointId": target_id}, json={"Name": name, "StackFileContent": stack_file, "Env": env or []}, timeout=120)
+        r = await c.post("/api/stacks/create/standalone/string", params={"endpointId": target_id}, json={"Name": name, "StackFileContent": stack_file, "Env": env or []}, timeout=900)
         if r.status_code not in (200, 201): raise HTTPException(r.status_code, "Target stack create failed: " + r.text)
         return r.json()
 
@@ -719,7 +734,7 @@ async def vas_find_a_record(host):
         except Exception as exc:
             last_error = exc
             continue
-        matches = [r for r in records if (r.get("name") or "").rstrip(".").lower() == fqdn and r.get("type") == "A"]
+        matches = [r for r in records if _dns_record_fqdn(r, zone) == fqdn and r.get("type") == "A"]
         if len(matches) > 1:
             raise RuntimeError("Multiple A records found for " + fqdn + "; automatic DNS cutover is ambiguous")
         if matches:

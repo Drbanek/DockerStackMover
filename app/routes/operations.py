@@ -1,5 +1,7 @@
 from fastapi.responses import StreamingResponse
 from ..core import *
+from ..dns_cutover import plan_dns_cutover, DNS_PROPAGATION_TIMEOUT
+from ..recovery import project_containers
 from .general import build_detail
 from .capacity import node_capacity, node_readiness, CAPACITY_AGENT_IMAGE, _agent_container
 
@@ -24,7 +26,8 @@ async def _stack_preflight(stack_id: int, target_id: int, progress=None):
     progress("stack_name","running","Kolize názvu stacku…")
     stacks=await get_stacks()
     collision=any(int(s.get("EndpointId") or 0)==int(target_id) and s.get("Name")==detail["stack"]["name"] for s in stacks)
-    add("stack_name", not collision, "Stack name available" if not collision else "Stack already exists on target")
+    leftovers=[] if collision else await project_containers(target_id,detail["stack"]["name"])
+    add("stack_name", not collision and not leftovers, "Stack already exists on target" if collision else "Containers of this project already exist on target" if leftovers else "Stack name available")
     progress("ports","running","Kolize portů…")
     target_containers=(await docker_get(target_id,"/containers/json",params={"all":"1"})).json()
     used={(int(p["PublicPort"]),p.get("Type","tcp")) for c in target_containers for p in c.get("Ports",[]) if p.get("PublicPort")}
@@ -61,6 +64,14 @@ async def _stack_preflight(stack_id: int, target_id: int, progress=None):
         add("proxy_lan_ip",True,"Stack nemá proxy doménu","warning")
         progress("proxy_site","running","Proxy lokality…")
         add("proxy_site",True,"Stack nemá proxy doménu","warning")
+    progress("dns_cutover","running","DNS cutover…")
+    try:
+        plan=await plan_dns_cutover(detail["domains"],source_id,target_id)
+        slow=[c["host"]+" (TTL "+str(c["ttl"])+" s)" for c in plan["changes"] if c["ttl"]>DNS_PROPAGATION_TIMEOUT]
+        if slow: add("dns_cutover",False,"Vysoké TTL, přepnutí nemusí stihnout limit "+str(DNS_PROPAGATION_TIMEOUT)+" s: "+", ".join(slow),"warning")
+        elif plan["needed"]: add("dns_cutover",True," · ".join(c["host"]+" → "+c["new_content"] for c in plan["changes"]))
+        else: add("dns_cutover",True,"DNS se nezmění · "+plan["reason"])
+    except Exception as exc: add("dns_cutover",False,str(exc))
     progress("data_capacity","running","Kapacita DATA /srv…")
     cap=await node_capacity(target)
     add("data_capacity",bool(cap.get("data_disk")),"DATA /srv capacity available" if cap.get("data_disk") else "DATA /srv capacity unavailable")
@@ -118,6 +129,13 @@ async def backup_inventory(session=Depends(require_permission("admin"))):
 @app.post("/api/stacks/{stack_id}/backup")
 async def create_stack_backup(stack_id:int,session=Depends(require_csrf)):
     if "admin" not in user_permissions(session.get("user","")) and "migrations" not in user_permissions(session.get("user","")): raise HTTPException(403,"Permission denied")
+    if stack_id in active_backups: raise HTTPException(409,"Snapshot tohoto stacku už probíhá")
+    if active_migration_ids(stack_id): raise HTTPException(409,"Právě probíhá migrace tohoto stacku")
+    active_backups.add(stack_id)
+    try: return await _create_stack_backup(stack_id)
+    finally: active_backups.discard(stack_id)
+
+async def _create_stack_backup(stack_id):
     detail=await build_detail(stack_id); stack_file=await get_stack_file(stack_id); endpoint_id=int(detail["stack"]["endpoint_id"])
     backup_id=uuid.uuid4().hex[:12]; copies=[]; stopped=False
     try:

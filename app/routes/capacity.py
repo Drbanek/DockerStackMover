@@ -1,4 +1,5 @@
 from ..core import *
+from ..dns_cutover import apply_dns_change
 from .general import stack_detail
 
 
@@ -643,7 +644,7 @@ async def confirm_migration(job_id: str, session=Depends(require_csrf)):
     for volume_name in result.get("source_volumes", []): await delete_volume(result["source_endpoint_id"], volume_name)
     for change in result.get("dns_changes", []):
         if change.get("provider") == "vas-hosting":
-            await vas_update_a_record(change["zone"], change["record_id"], change["host"], change["new_content"], change.get("ttl") or 60)
+            await apply_dns_change(change, "new_content")
     result["source_state"] = "deleted"; result["finalized"] = "confirmed"; persist_job(job); release_stack_lock(job["stack_id"], job["id"]); return result
 
 @app.post("/api/migrations/{job_id}/rollback")
@@ -664,7 +665,7 @@ async def rollback_migration(job_id: str, session=Depends(require_csrf)):
             raise RuntimeError("Rollback proxy restore did not produce a Traefik configuration")
     for change in reversed(result.get("dns_changes", [])):
         if change.get("provider") == "vas-hosting":
-            await vas_update_a_record(change["zone"], change["record_id"], change["host"], change["old_content"], change.get("ttl") or 60)
+            await apply_dns_change(change, "old_content")
     settings = get_endpoint_settings()
     source_site = (settings.get(int(result["source_endpoint_id"]), {}).get("site") or "").strip().upper()
     target_site = (settings.get(int(result["target_endpoint_id"]), {}).get("site") or "").strip().upper()

@@ -68,10 +68,11 @@ Provisioning připravuje DATA disk jako XFS s project quota. SYSTEM disk zůstá
 8. Vytvoření cílového Portainer stacku a Host IP rewrite.
 9. Ověření containerů a healthchecku.
 10. Proxy cutover a podle konfigurace DNS cutover.
+    Přepíná se A záznam i CNAME na PROXY lokality; DNS se kontroluje ještě před zastavením zdroje.
 11. Zdroj zůstává zastavený pro rollback.
 12. Správce zvolí Potvrdit migraci nebo Vrátit zpět.
 
-Velká data nejdou přes DSM backend. Helper kontejnery na NODE používají stream tar | nc | tar. Při chybě se DSM pokusí obnovit původní zdroj.
+Velká data nejdou přes DSM backend. Helper kontejnery na NODE používají stream tar | nc | tar. Při chybě DSM obnoví původní zdroj a odstraní nedokončený cílový stack, takže migraci lze zopakovat. Stejně naloží s migrací, kterou přerušil restart DSM. Pokud už bylo přepnuté DNS, volumes na cíli zůstanou zachované, protože mohly přijmout nová data.
 
 ## První nasazení
 
