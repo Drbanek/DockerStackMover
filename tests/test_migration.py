@@ -117,14 +117,13 @@ def test_failed_create_cleans_target_and_can_be_repeated(world, migrate):
 
 
 def test_failed_health_removes_target(world, migrate, monkeypatch):
-    original = migration.create_target_stack
+    original = migration.wait_stack_deployed
 
-    async def unhealthy(target_id, *args):
-        created = await original(target_id, *args)
+    async def unhealthy(stack_id):
+        await original(stack_id)
         for c in world.project(2):
             c["Status"] = "Up (unhealthy)"
-        return created
-    monkeypatch.setattr(migration, "create_target_stack", unhealthy)
+    monkeypatch.setattr(migration, "wait_stack_deployed", unhealthy)
     job = migrate()
     assert "unhealthy" in job["error"] and step(job, "Vyčištění cíle")["state"] == "ok"
     assert_source_restored(world); assert_target_clean(world)
@@ -240,6 +239,14 @@ def test_backup_refused_during_migration(world):
         asyncio.run(operations.create_stack_backup(10, admin()))
     assert err.value.status_code == 409
     assert world.stacks[10]["Status"] == 1
+
+
+def test_background_deploy_error_fails_migration_with_reason(world, migrate):
+    world.deploy_error = "nginx"
+    job = migrate()
+    assert job["status"] == "failed" and "pull access denied" in job["error"]
+    world.volumes[2].discard("shop_new")
+    assert_source_restored(world); assert_target_clean(world)
 
 
 def test_partially_stopped_stack_is_started_again(world):

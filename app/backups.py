@@ -104,7 +104,7 @@ def _need_space(needed, free):
 
 async def _find_stack(name):
     found = [s for s in await get_stacks() if s.get("Name") == name]
-    active = [s for s in found if int(s.get("Status") or 0) == 1]
+    active = [s for s in found if int(s.get("Status") or 0) != 2]
     found = active or found
     if len(found) != 1:
         raise RuntimeError("Stack " + name + (" neexistuje" if not found else " existuje na více NODE"))
@@ -115,7 +115,7 @@ async def _claim(run, stack):
     if active_migration_ids(stack["Id"]):
         raise RuntimeError("Právě probíhá migrace tohoto stacku")
     if stack["Id"] in active_backups:
-        raise RuntimeError("Právě probíhá jiný snapshot tohoto stacku")
+        raise RuntimeError("Se stackem právě pracuje jiná záloha nebo nasazení")
     active_backups.add(stack["Id"]); run["claimed"] = stack["Id"]
     containers = await project_containers(stack["EndpointId"], stack["Name"])
     run["context"].update(stack_id=stack["Id"], stack_name=stack["Name"], source_id=stack["EndpointId"], target_id=stack["EndpointId"],
@@ -125,7 +125,10 @@ async def _claim(run, stack):
 
 
 async def _stop(run, stack):
-    if int(stack.get("Status") or 0) == 1:
+    # Status 4 only says that the last deployment failed; the previous containers may still run.
+    if int(stack.get("Status") or 0) == 3:
+        raise RuntimeError("Portainer stack právě nasazuje")
+    if int(stack.get("Status") or 0) in (1, 4):
         run["context"]["stopped"] = True; save_run(run)
         await stop_stack(stack["Id"], stack["EndpointId"])
         await asyncio.sleep(2)
@@ -187,7 +190,7 @@ async def _prepare_stack(run):
             mounts[name] = "dsm-tmp-" + run["id"] + "-" + name
             await _copy_to(run, endpoint_id, name, mounts[name], "temp_volumes")
         await _start(run)
-        step(run, "Lokální kopie", "ok", str(used) + " MB · stack znovu běží" if int(stack.get("Status") or 0) == 1 else str(used) + " MB")
+        step(run, "Lokální kopie", "ok", str(used) + " MB · stack znovu běží" if int(stack.get("Status") or 0) != 2 else str(used) + " MB")
     if binds:
         step(run, "Bind mounty", "warning", "Nejsou součástí zálohy: " + ", ".join(binds))
     return endpoint_id, manifest, [(mounts[name], "/backup/volumes/" + name, True) for name in names]
@@ -338,7 +341,8 @@ async def _restore_new(run):
     ctx["target_create_started"] = True
     step(run, "Vytvoření stacku", "running", "Portainer vytváří stack")
     created = await create_target_stack(target_id, name, compose, manifest.get("env"))
-    ctx["target_stack_id"] = created.get("Id")
+    ctx["target_stack_id"] = created.get("Id"); save_run(run)
+    await wait_stack_deployed(created["Id"])
     step(run, "Vytvoření stacku", "ok", "Hotovo" + (" · upraveno %d portů na IP nového NODE" % changed if changed else "") +
          (" · DNS a proxy se nezměnily, zkontroluj směrování domén" if manifest.get("domains") else ""))
 

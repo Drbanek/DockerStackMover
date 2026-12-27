@@ -290,3 +290,8 @@ input:focus,select:focus{outline:2px solid #2563eb55;outline-offset:1px;border-c
 .rbAdvanced{margin:14px 0}.rbAdvanced summary,.item summary{cursor:pointer}.rbAdvanced .formgrid{margin-top:10px}
 .rbTargets{display:flex;gap:18px;flex-wrap:wrap;margin:8px 0 14px}
 .rbCheck{display:flex;align-items:center;gap:8px}.rbCheck input{width:auto;margin:0}
+
+/* Stack deployment */
+.dpLog{max-height:420px;overflow:auto;margin:12px 0 0;padding:12px;background:#020617;border-radius:8px;font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+#dpCompose,#dpEnv{font-size:13px;line-height:1.5;resize:vertical}
+#dpDomains a{color:#93c5fd}

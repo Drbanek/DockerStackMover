@@ -1,4 +1,4 @@
-const PERMS=[["dashboard_read","Dashboard (read)"],["migrations","Migrace / Migrations (vše / full)"],["dns_read","DNS (read)"],["dns_write","DNS (úpravy / write)"],["admin","Administrátor / Administrator"]];
+const PERMS=[["dashboard_read","Dashboard (read)"],["stacks","Stacky / Stacks (nasazení a správa = root na NODE)"],["migrations","Migrace / Migrations (vše / full)"],["dns_read","DNS (read)"],["dns_write","DNS (úpravy / write)"],["admin","Administrátor / Administrator"]];
 let editingUser=null;
 function permissionBoxes(selected=[]){return PERMS.map(([k,n])=>'<label class="permission"><input type="checkbox" data-perm="'+k+'" '+(selected.includes(k)?"checked":"")+'> '+n+'</label>').join("")}
 function newUserForm(user=null){editingUser=user?user.username:null;document.getElementById("userEditor").style.display="block";const n=document.getElementById("userName");n.value=user?user.username:"";n.disabled=!!user;document.getElementById("userPassword").value="";document.getElementById("permissionEditor").innerHTML=permissionBoxes(user?user.permissions:[]);document.getElementById("userEditor").scrollIntoView({behavior:"smooth",block:"center"})}

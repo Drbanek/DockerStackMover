@@ -780,11 +780,8 @@ async def _redeploy_stack_with_proxy_port(detail, endpoint_id, service, containe
     stacks = await get_stacks()
     stack = next((s for s in stacks if int(s.get("Id")) == stack_id), None)
     env = (stack or {}).get("Env") or []
-    async with client() as hc:
-        resp = await hc.put("/api/stacks/" + str(stack_id), params={"endpointId": int(endpoint_id)},
-                            json={"StackFileContent": rewritten, "Env": env, "Prune": False, "PullImage": False}, timeout=120)
-    if resp.status_code not in (200, 201):
-        raise RuntimeError("Portainer redeploy selhal: HTTP " + str(resp.status_code) + " " + resp.text[:500])
+    await update_stack(stack_id, endpoint_id, rewritten, env)
+    await wait_stack_deployed(stack_id)
     deadline = asyncio.get_running_loop().time() + 60
     while asyncio.get_running_loop().time() < deadline:
         try:

@@ -29,7 +29,7 @@ async def ensure_stack_running(ctx):
     stack = next((s for s in await get_stacks() if int(s["Id"]) == int(ctx["stack_id"])), None)
     if not stack:
         raise RuntimeError("zdrojový stack v Portaineru neexistuje")
-    if int(stack.get("Status") or 0) != 1:
+    if int(stack.get("Status") or 0) == 2:
         await start_stack(ctx["stack_id"], ctx["source_id"])
         return
     # An interrupted stop leaves the stack "active" with some containers already down.
@@ -87,6 +87,11 @@ async def clean_target(ctx, keep_volumes):
                 break
             await asyncio.sleep(5)
         for stack in found:
+            try:
+                # Deleting during a background deployment would let Portainer recreate the containers.
+                await wait_stack_deployed(stack["Id"])
+            except Exception:
+                pass
             await delete_stack(stack["Id"], target_id)
         for container in await project_containers(target_id, name):
             await remove_container(target_id, container["Id"])

@@ -1,6 +1,6 @@
 from ..core import *
 
-VALID_PERMISSIONS = {"dashboard_read", "migrations", "dns_read", "dns_write", "admin"}
+VALID_PERMISSIONS = {"dashboard_read", "stacks", "migrations", "dns_read", "dns_write", "admin"}
 
 @app.get("/api/users")
 async def users_list(session=Depends(require_permission("admin"))):

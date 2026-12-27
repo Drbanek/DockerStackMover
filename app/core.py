@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.4.0"
 import re
 import httpx
 import asyncio
@@ -19,7 +19,9 @@ from fastapi.responses import HTMLResponse, Response
 async def lifespan(_app):
     from .recovery import recover_interrupted_migrations
     from .backups import start_worker
+    from .stacks import mark_interrupted_deployments
     recover_interrupted_migrations()
+    mark_interrupted_deployments()
     worker = start_worker()
     yield
     worker.cancel()
@@ -664,6 +666,28 @@ async def create_target_stack(target_id, name, stack_file, env):
         r = await c.post("/api/stacks/create/standalone/string", params={"endpointId": target_id}, json={"Name": name, "StackFileContent": stack_file, "Env": env or []}, timeout=900)
         if r.status_code not in (200, 201): raise HTTPException(r.status_code, "Target stack create failed: " + r.text)
         return r.json()
+
+async def update_stack(stack_id, endpoint_id, compose, env, prune=False, pull=False):
+    async with client() as c:
+        r = await c.put("/api/stacks/" + str(stack_id), params={"endpointId": int(endpoint_id)}, timeout=900,
+                        json={"StackFileContent": compose, "Env": env or [], "Prune": prune, "PullImage": pull, "RepullImageAndRedeploy": pull})
+        if r.status_code not in (200, 201): raise HTTPException(r.status_code, "Portainer redeploy selhal: " + r.text[:500])
+
+async def wait_stack_deployed(stack_id, timeout=960):
+    """Current Portainer answers create/update immediately and deploys in the background
+    (status 3 = deploying, 4 = error, its own limit is 15 minutes). Older versions return 1 at once."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        stack = await pget("/api/stacks/" + str(stack_id))
+        status = int(stack.get("Status") or 0)
+        if status == 4:
+            messages = [s.get("Message") for s in stack.get("DeploymentStatus") or [] if s.get("Message")]
+            raise RuntimeError(messages[-1] if messages else "Portainer hlásí chybu nasazení bez podrobností")
+        if status != 3:
+            return stack
+        if asyncio.get_running_loop().time() > deadline:
+            raise RuntimeError("Nasazení se nedokončilo ani za " + str(timeout // 60) + " minut")
+        await asyncio.sleep(2)
 
 async def build_detail(stack_id):
     stacks = await get_stacks(); endpoints = await get_endpoints(); stack = next((s for s in stacks if s["Id"] == stack_id), None)

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import httpx
 import pytest
+import yaml
 
 from app import core, recovery
 from app import main  # noqa: F401  registers all routes
@@ -34,13 +35,16 @@ class World:
             "3": {"name": "shop.example.cz", "type": "CNAME", "content": "proxy1.example.cz", "ttl": 60},
         }
         self.calls = []
+        self.files = {10: COMPOSE}
+        self.pending = {}
+        self.deploy_error = None
         self.fail = {}
         self.next_id = 100
         self.add(1, "shop-web-1", "shop", ["shop_data"], ports=[{"IP": "10.200.1.11", "PrivatePort": 80, "PublicPort": 20001, "Type": "tcp"}])
 
     def add(self, eid, name, project=None, volumes=(), state="running", ports=()):
         self.next_id += 1
-        cid = format(self.next_id, "064x")
+        cid = format(self.next_id, "x").ljust(64, "0")
         self.containers[eid][cid] = {
             "Id": cid, "Names": ["/" + name], "State": state, "Image": "nginx",
             "Status": "Up" if state == "running" else "Exited (0)", "Ports": list(ports),
@@ -53,6 +57,7 @@ class World:
 
     def handle(self, request):
         path, method = request.url.path, request.method
+        self.tick()
         self.calls.append(method + " " + path)
         for key, (status, text) in self.fail.items():
             if re.search(key, method + " " + path):
@@ -62,6 +67,34 @@ class World:
             return httpx.Response(400, json={"message": "starting container with non-empty request body was deprecated"})
         body = json.loads(request.content) if request.content[:1] == b"{" else {}
         return self.dns(method, path, body) if request.url.host == "dns.test" else self.portainer(method, path, body, request)
+
+    def deploy(self, stack, compose, env):
+        """Portainer 2.45 answers first and deploys in the background."""
+        stack.update(Status=3, Env=env)
+        self.pending[stack["Id"]] = [3, compose, self.files.get(stack["Id"])]
+        self.files[stack["Id"]] = compose
+
+    def tick(self):
+        for stack_id, job in list(self.pending.items()):
+            job[0] -= 1
+            if job[0]:
+                continue
+            del self.pending[stack_id]
+            stack = self.stacks.get(stack_id)
+            if not stack:
+                continue
+            eid, name = stack["EndpointId"], stack["Name"]
+            if self.deploy_error and self.deploy_error in job[1]:
+                stack.update(Status=4, DeploymentStatus=[{"Status": 3}, {"Status": 4, "Message": "pull access denied"}])
+                self.files[stack_id] = job[2] or job[1]
+                self.volumes[eid].add(name + "_new")
+                continue
+            for c in self.project(eid, name):
+                del self.containers[eid][c["Id"]]
+            for service in yaml.safe_load(job[1])["services"]:
+                helper = name.startswith("dsm-proxy-")
+                self.add(eid, name + "-" + service + "-1", name, [] if helper or name != "shop" else ["shop_data"], "exited" if helper else "running")
+            stack.update(Status=1, DeploymentStatus=[{"Status": 1}])
 
     def dns(self, method, path, body):
         if "/domains/example.cz/" not in path:
@@ -79,16 +112,21 @@ class World:
             return ok(list(self.stacks.values()))
         if path == "/api/stacks/create/standalone/string":
             eid = int(request.url.params["endpointId"]); self.next_id += 1
-            helper = body["Name"].startswith("dsm-proxy-")
-            self.stacks[self.next_id] = stack = {"Id": self.next_id, "Name": body["Name"], "EndpointId": eid, "Status": 1, "file": body["StackFileContent"]}
-            self.add(eid, body["Name"] + "-web-1", body["Name"], [] if helper else ["shop_data"], "exited" if helper else "running")
+            self.stacks[self.next_id] = stack = {"Id": self.next_id, "Name": body["Name"], "EndpointId": eid, "file": body["StackFileContent"]}
+            self.deploy(stack, body["StackFileContent"], body.get("Env"))
             return ok(stack)
         if m := re.fullmatch(r"/api/stacks/(\d+)(?:/(\w+))?", path):
             stack = self.stacks[int(m[1])]
             mine = self.project(stack["EndpointId"], stack["Name"])
             if m[2] == "file":
-                return ok({"StackFileContent": COMPOSE})
+                return ok({"StackFileContent": self.files[stack["Id"]]})
+            if method == "GET":
+                return ok(stack)
+            if method == "PUT":
+                self.deploy(stack, body["StackFileContent"], body["Env"]); return ok(stack)
             if m[2] in ("start", "stop"):
+                if stack["Status"] == 3 or m[2] == "start" and stack["Status"] in (1, 4):
+                    return ok({"message": "conflict"}, 409)
                 stack["Status"] = 1 if m[2] == "start" else 2
                 for c in mine:
                     c["State"] = "running" if m[2] == "start" else "exited"
@@ -108,6 +146,8 @@ class World:
         if rest == "/containers/create":
             cid = self.add(eid, request.url.params["name"], volumes=[x["Source"] for x in body["HostConfig"]["Mounts"]], state="created")
             return ok({"Id": cid}, 201)
+        if rest == "/volumes":
+            return ok({"Volumes": [{"Name": v, "Labels": {"com.docker.compose.project": v.split("_")[0]}} for v in sorted(self.volumes[eid])]})
         if rest == "/volumes/create":
             self.volumes[eid].add(body["Name"]); return ok({}, 201)
         if m := re.fullmatch(r"/volumes/(.+)", rest):

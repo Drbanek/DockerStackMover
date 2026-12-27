@@ -97,7 +97,7 @@ async def migration_worker(job):
             "domains": detail["domains"], "source_volumes": [v["name"] for v in detail["volumes"]],
             "source_running": [c["Id"] for c in await project_containers(source_id, detail["stack"]["name"]) if c.get("State") == "running"],
             # A stack that was already inactive must not be started by a rollback.
-            "source_stopped": int(source_stack.get("Status") or 0) == 1, "snapshot_volumes": [], "snapshot_done": False, "created_volumes": created_volumes,
+            "source_stopped": int(source_stack.get("Status") or 0) in (1, 4), "snapshot_volumes": [], "snapshot_done": False, "created_volumes": created_volumes,
             "target_create_started": False, "target_stack_id": None, "target_proxy_started": False, "dns_changes": dns_changes,
         }
         persist_job(job)
@@ -157,6 +157,7 @@ async def migration_worker(job):
         ctx["target_create_started"] = True; persist_job(job)
         created = await create_target_stack(target_id, detail["stack"]["name"], stack_file, env); target_stack_id = created.get("Id")
         ctx["target_stack_id"] = target_stack_id
+        job_step(job, "Vytvoření stacku", "running", "Portainer stahuje image a spouští stack"); await wait_stack_deployed(target_stack_id)
         job_step(job, "Vytvoření stacku", "ok", "Portainer stack ID: " + str(target_stack_id)); job_step(job, "Ověření cíle", "running", "Čekám na spuštění a healthcheck cílových kontejnerů · timeout 120 s")
         deadline = asyncio.get_running_loop().time() + 120; migrated = []; last_state = "Kontejnery zatím nejsou vytvořené"
         while asyncio.get_running_loop().time() < deadline:
@@ -233,7 +234,7 @@ async def migrate(stack_id: int, target_id: int, session=Depends(require_csrf)):
     if "migrations" not in user_permissions(session.get("user","")): raise HTTPException(403,"Permission denied")
     active = next((j for j in load_recent_jobs(100) if j["stack_id"] == stack_id and j["status"] in ("queued", "running", "rollback")), None)
     if active: return {"job_id": active["id"], "status": active["status"]}
-    if stack_id in active_backups: raise HTTPException(409, "Právě probíhá snapshot tohoto stacku")
+    if stack_id in active_backups: raise HTTPException(409, "Se stackem právě pracuje záloha nebo nasazení")
     job = new_job(stack_id, target_id); asyncio.create_task(migration_worker(job)); return {"job_id": job["id"], "status": job["status"]}
 
 @app.post("/api/login")
