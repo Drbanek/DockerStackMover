@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "2.2.34"
+APP_VERSION = "2.3.0"
 import re
 import httpx
 import asyncio
@@ -18,8 +18,11 @@ from fastapi.responses import HTMLResponse, Response
 @asynccontextmanager
 async def lifespan(_app):
     from .recovery import recover_interrupted_migrations
+    from .backups import start_worker
     recover_interrupted_migrations()
+    worker = start_worker()
     yield
+    worker.cancel()
 
 app = FastAPI(title="DC1 Mover", lifespan=lifespan)
 
@@ -554,7 +557,7 @@ async def copy_volume_local(endpoint_id, volume_name, target_volume_name, progre
         cid = await _run_volume_copy_helper(endpoint_id, name, [
             {"Type": "volume", "Source": volume_name, "Target": "/source", "ReadOnly": True},
             {"Type": "volume", "Source": target_volume_name, "Target": "/target"},
-        ], "cd /source && tar -cf - . | tar -C /target -xf -")
+        ], "set -o pipefail; cd /source && tar -cf - . | tar -C /target -xf -")
         r = await docker_request(endpoint_id, "POST", "/containers/" + cid + "/start", json={})
         if r.status_code not in (204, 304):
             raise HTTPException(r.status_code, "Local volume copy start failed: " + r.text)

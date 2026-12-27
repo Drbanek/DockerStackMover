@@ -640,6 +640,7 @@ async def confirm_migration(job_id: str, session=Depends(require_csrf)):
     if not job or job.get("status") != "success" or not job.get("result"): raise HTTPException(409, "Migration is not ready for confirmation")
     result = job["result"]
     if result.get("finalized"): return result
+    if {result["source_stack_id"], result["target_stack_id"]} & active_backups: raise HTTPException(409, "Právě probíhá záloha tohoto stacku")
     await delete_stack(result["source_stack_id"], result["source_endpoint_id"])
     for volume_name in result.get("source_volumes", []): await delete_volume(result["source_endpoint_id"], volume_name)
     for change in result.get("dns_changes", []):
@@ -654,6 +655,7 @@ async def rollback_migration(job_id: str, session=Depends(require_csrf)):
     if not job or job.get("status") != "success" or not job.get("result"): raise HTTPException(409, "Migration is not ready for rollback")
     result = job["result"]
     if result.get("finalized"): return result
+    if {result["source_stack_id"], result["target_stack_id"]} & active_backups: raise HTTPException(409, "Právě probíhá záloha tohoto stacku")
     await start_stack(result["source_stack_id"], result["source_endpoint_id"])
     await asyncio.sleep(3)
     from .general import build_detail

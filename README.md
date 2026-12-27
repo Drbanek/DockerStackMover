@@ -26,6 +26,7 @@ DockerStackMover (DSM) je webový management a migrační systém pro Docker Com
 - Traefik proxy cutover a volitelný Váš Hosting DNS cutover
 - automatické obnovení zdroje při chybě
 - explicitní potvrzení nebo rollback po úspěšné migraci
+- šifrované zálohy na Synology (SFTP) a OneDrive s plánem, mazáním starých záloh a obnovou ([návod](docs/BACKUPS.md))
 - historie migrací/snapshotů v SQLite
 - uživatelé, oprávnění, session a CSRF ochrana
 - samoaktualizace z GHCR

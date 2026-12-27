@@ -16,7 +16,7 @@ async def project_containers(endpoint_id, project):
     return [c for c in rows if (c.get("Labels") or {}).get("com.docker.compose.project") == project]
 
 
-async def _remove_copy_helpers(ctx):
+async def remove_copy_helpers(ctx):
     volumes = set(ctx.get("source_volumes") or []) | set(ctx.get("snapshot_volumes") or [])
     for endpoint_id in (ctx["source_id"], ctx["target_id"]):
         for c in (await docker_get(endpoint_id, "/containers/json", params={"all": "1"})).json():
@@ -25,7 +25,7 @@ async def _remove_copy_helpers(ctx):
                 await remove_container(endpoint_id, c["Id"])
 
 
-async def _ensure_source_running(ctx):
+async def ensure_stack_running(ctx):
     stack = next((s for s in await get_stacks() if int(s["Id"]) == int(ctx["stack_id"])), None)
     if not stack:
         raise RuntimeError("zdrojový stack v Portaineru neexistuje")
@@ -63,7 +63,7 @@ def _same_site(ctx):
     return not target or source == target
 
 
-async def _delete_volume_retry(endpoint_id, name):
+async def delete_volume_retry(endpoint_id, name):
     from .routes.capacity import delete_volume
     for attempt in range(4):
         try:
@@ -74,7 +74,7 @@ async def _delete_volume_retry(endpoint_id, name):
             await asyncio.sleep(3)
 
 
-async def _clean_target(ctx, keep_volumes):
+async def clean_target(ctx, keep_volumes):
     """Remove only what this migration created; collisions were ruled out before it started."""
     from .routes.capacity import delete_stack
     target_id, name = ctx["target_id"], ctx["stack_name"]
@@ -92,7 +92,7 @@ async def _clean_target(ctx, keep_volumes):
             await remove_container(target_id, container["Id"])
     if not keep_volumes:
         for volume in ctx.get("created_volumes") or []:
-            await _delete_volume_retry(target_id, volume)
+            await delete_volume_retry(target_id, volume)
 
 
 async def rollback_migration_changes(job):
@@ -110,8 +110,8 @@ async def rollback_migration_changes(job):
             return False
 
     job_step(job, "Rollback zdroje", "running", "Migrace selhala, vracím zdroj do provozu")
-    await attempt("pomocné kontejnery", _remove_copy_helpers(ctx))
-    if not await attempt("start zdroje", _ensure_source_running(ctx)):
+    await attempt("pomocné kontejnery", remove_copy_helpers(ctx))
+    if not await attempt("start zdroje", ensure_stack_running(ctx)):
         job_step(job, "Rollback zdroje", "error", "Rollback selhal: " + " · ".join(errors))
         job_step(job, "Vyčištění cíle", "skipped", "Zdroj neběží, cílový stack a data proto zůstávají zachované")
         return
@@ -127,7 +127,7 @@ async def rollback_migration_changes(job):
         await attempt("PROXY cíle", remove_stack_proxy(ctx["stack_name"], site))
     if not ctx.get("snapshot_done"):
         for volume in ctx.get("snapshot_volumes") or []:
-            await attempt("neúplný snapshot " + volume, _delete_volume_retry(ctx["source_id"], volume))
+            await attempt("neúplný snapshot " + volume, delete_volume_retry(ctx["source_id"], volume))
     if errors:
         job_step(job, "Rollback zdroje", "error", "Zdroj běží, ale rollback není úplný: " + " · ".join(errors))
     else:
@@ -142,7 +142,7 @@ async def rollback_migration_changes(job):
     # Once DNS was switched, visitors may have written data on the target.
     keep = bool(ctx.get("dns_changes")) and bool(ctx.get("created_volumes"))
     errors.clear()
-    if await attempt("cíl", _clean_target(ctx, keep)):
+    if await attempt("cíl", clean_target(ctx, keep)):
         job_step(job, "Vyčištění cíle", "ok", "Cílový stack odstraněn. Volumes zůstaly na cíli, protože už mohly přijmout nová data; před dalším pokusem je zkontroluj a smaž: " + ", ".join(ctx["created_volumes"]) if keep else "Cílový stack a volumes odstraněny, migraci lze zopakovat")
     else:
         job_step(job, "Vyčištění cíle", "error", "Nedokončeno, zkontroluj cíl ručně: " + " · ".join(errors))
@@ -162,7 +162,7 @@ async def fail_migration(job, message):
     job["status"] = "failed"; persist_job(job); release_stack_lock(job["stack_id"], job["id"])
 
 
-async def _wait_for_docker(endpoint_ids, timeout=600):
+async def wait_for_docker(endpoint_ids, timeout=600):
     deadline = asyncio.get_running_loop().time() + timeout
     while True:
         try:
@@ -179,7 +179,7 @@ async def _recover_job(job):
     ctx = job.get("context")
     if ctx and ctx.get("source_stopped"):
         # After a host reboot Portainer and the NODE agents may come up later than DSM.
-        await _wait_for_docker((ctx["source_id"], ctx["target_id"]))
+        await wait_for_docker((ctx["source_id"], ctx["target_id"]))
         message = "DSM se během migrace restartoval"
     elif not ctx and any(s["name"] == "Zastavení zdroje" for s in job["steps"]):
         message = "DSM se během migrace restartoval a starší verze neuložila její stav. Zkontroluj ručně zdrojový i cílový stack."

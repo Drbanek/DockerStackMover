@@ -25,6 +25,12 @@ jobs:
         run: |
           pip install -q -r requirements.txt pytest==9.1.1
           python -m pytest -q
+      - name: Run backup tests in the NODE helper image
+        run: >
+          docker run --rm -v "$PWD:/src:ro" -w /src alpine:3.22 sh -ec
+          "apk add -q python3 py3-pip restic rclone openssh-client;
+          pip install -q --break-system-packages -r requirements.txt pytest==9.1.1;
+          python3 -m pytest -q -p no:cacheprovider tests/test_backups.py -rs"
       - name: Validate installer shell scripts
         run: bash -n install.sh install/bootstrap.sh install/wireguard-hub.sh
       - name: Validate Compose

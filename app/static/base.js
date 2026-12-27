@@ -162,10 +162,6 @@ async function loadMaintenance(){
    if(n.docker){const btn=document.createElement("button");btn.className="secondary";btn.style.marginTop="10px";btn.textContent="Aktualizovat Capacity Agent";btn.onclick=async()=>{btn.disabled=true;try{const r=await fetch("/api/endpoints/"+n.id+"/capacity-agent/upgrade",{method:"POST",headers:{"X-CSRF-Token":csrfToken}});if(!r.ok)throw new Error(await r.text());await loadMaintenance();await loadReadiness()}catch(e){alert(e.message);btn.disabled=false}};x.appendChild(btn)}box.appendChild(x)})}
  catch(e){box.innerHTML='<div class="error item">'+esc(e.message)+'</div>'}
 }
-async function loadBackups(){
- const box=document.getElementById("backups");if(!box)return;try{const d=await getJson("/api/backups");box.innerHTML=d.backups.length?"":"<div class='muted'>Zatím žádné snapshoty.</div>";
- d.backups.forEach(b=>{const x=document.createElement("div");x.className="item";const v=b.value||{};x.innerHTML="<strong>"+esc((v.stack||{}).name||v.id)+"</strong><div class='muted'>"+esc(v.type||"backup")+" · "+esc(v.created_at||b.updated_at)+" · "+((v.volumes||[]).length)+" volumes</div>";box.appendChild(x)})}catch(e){box.innerHTML='<div class="error item">'+esc(e.message)+'</div>'}
-}
 async function backupSelectedStack(){
  if(!selectedStackId)return;if(!confirm("Vytvořit konzistentní snapshot persistentních volumes? Stack bude krátce zastaven."))return;
  try{const r=await fetch("/api/stacks/"+selectedStackId+"/backup",{method:"POST",headers:{"X-CSRF-Token":csrfToken}});if(!r.ok)throw new Error(await r.text());alert("Snapshot vytvořen.");await loadBackups()}catch(e){alert("Snapshot selhal: "+e.message)}

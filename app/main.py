@@ -5,7 +5,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from .core import app, APP_VERSION
-from .routes import general, proxy, migration, capacity, dns, settings, users, operations, provisioning, bootstrap_infra
+from .routes import general, proxy, migration, capacity, dns, settings, users, operations, provisioning, bootstrap_infra, backups
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
