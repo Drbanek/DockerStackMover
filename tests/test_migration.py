@@ -240,3 +240,11 @@ def test_backup_refused_during_migration(world):
         asyncio.run(operations.create_stack_backup(10, admin()))
     assert err.value.status_code == 409
     assert world.stacks[10]["Status"] == 1
+
+
+def test_partially_stopped_stack_is_started_again(world):
+    from app import recovery
+    [container] = world.project(1)
+    container["State"] = "exited"
+    asyncio.run(recovery.ensure_stack_running({"stack_id": 10, "stack_name": "shop", "source_id": 1, "source_running": [container["Id"]]}))
+    assert container["State"] == "running"

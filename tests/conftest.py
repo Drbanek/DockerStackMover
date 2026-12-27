@@ -57,6 +57,9 @@ class World:
         for key, (status, text) in self.fail.items():
             if re.search(key, method + " " + path):
                 return httpx.Response(status, text=text)
+        if re.search(r"/docker/containers/[^/]+/start$", path) and not 0 < len(request.content) <= 7:
+            # Portainer Agent forwards an empty body with unknown length and Docker refuses it.
+            return httpx.Response(400, json={"message": "starting container with non-empty request body was deprecated"})
         body = json.loads(request.content) if request.content[:1] == b"{" else {}
         return self.dns(method, path, body) if request.url.host == "dns.test" else self.portainer(method, path, body, request)
 

@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 import re
 import httpx
 import asyncio
@@ -451,13 +451,10 @@ async def docker_get(endpoint_id, path, params=None, allowed=(200,)):
 async def docker_request(endpoint_id, method, path, **kwargs):
     async with client() as c:
         url = "/api/endpoints/" + str(endpoint_id) + "/docker" + path
-        if method.upper() == "POST" and path.endswith("/start") and "json" not in kwargs and "content" not in kwargs and "data" not in kwargs and "files" not in kwargs:
-            # Portainer's reverse proxy can turn a header-only POST into a request
-            # Docker treats as a non-empty body. Use the Docker API compatibility
-            # query endpoint: POST is still body-less, with all data in the URL.
-            params = kwargs.pop("params", None)
-            request = httpx.Request("POST", str(c.base_url).rstrip("/") + url, params=params, headers={"X-API-Key": portainer_config()[1]})
-            return await c.send(request)
+        if method.upper() == "POST" and path.endswith("/start") and not {"json", "content", "data", "files"} & kwargs.keys():
+            # Portainer Agent forwards an empty body with unknown length, which Docker
+            # rejects as "non-empty request body". A literal {} passes everywhere.
+            kwargs["json"] = {}
         return await c.request(method, url, **kwargs)
 
 async def wait_container(endpoint_id, container_id, timeout=300):
