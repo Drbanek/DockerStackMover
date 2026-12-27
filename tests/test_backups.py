@@ -33,7 +33,9 @@ class RealWorld(conftest.World):
         super().__init__()
         self.root = root; self.meta = {}; self.crash_on = None; self.scripts = []
         self.write("shop_data", {"db/data.txt": "v1", "run.sh": "#!/bin/sh"})
-        os.chmod(self.path(1, "shop_data") / "run.sh", 0o750); os.chown(self.path(1, "shop_data") / "run.sh", 999, 998)
+        os.chmod(self.path(1, "shop_data") / "run.sh", 0o750)
+        if os.geteuid() == 0:
+            os.chown(self.path(1, "shop_data") / "run.sh", 999, 998)
 
     def path(self, eid, volume):
         p = self.root / str(eid) / volume; p.mkdir(parents=True, exist_ok=True)
