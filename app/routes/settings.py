@@ -40,6 +40,8 @@ async def app_settings(session=Depends(require_permission("admin"))):
         "vas_hosting_api_key_set": bool(setting_get("vas_hosting_api_key", VAS_HOSTING_API_KEY)),
         "vas_hosting_api_url": setting_get("vas_hosting_api_url", VAS_HOSTING_API_URL),
         "language": setting_get("language","cs"),
+        "github_token_set": bool(setting_get("github_token","")),
+        "app_api_url": setting_get("app_api_url",""),
         "management_access_mode": setting_get("management_access_mode","ip"),
         "management_access_sources": setting_get("management_access_sources",""),
         "management_access_countries": setting_get("management_access_countries","CZ")
@@ -56,6 +58,11 @@ async def app_settings_save(request: Request, session=Depends(require_csrf)):
     if p.get("portainer_token"): setting_set("portainer_token", str(p["portainer_token"]).strip(), True)
     if p.get("vas_hosting_api_key"): setting_set("vas_hosting_api_key", str(p["vas_hosting_api_key"]).strip(), True)
     if "vas_hosting_api_url" in p: setting_set("vas_hosting_api_url", str(p["vas_hosting_api_url"]).strip().rstrip("/"))
+    if p.get("github_token"): setting_set("github_token", str(p["github_token"]).strip(), True)
+    if "app_api_url" in p:
+        url = str(p["app_api_url"] or "").strip().rstrip("/")
+        if url and not re.fullmatch(r"https?://[A-Za-z0-9.:-]+", url): raise HTTPException(400, "Adresa DSM pro aplikace musí mít tvar http://192.168.1.9:8082")
+        setting_set("app_api_url", url)
     if "language" in p: setting_set("language", "en" if str(p["language"]).lower()=="en" else "cs")
     if "management_access_mode" in p:
         mode=str(p["management_access_mode"]).strip().lower()

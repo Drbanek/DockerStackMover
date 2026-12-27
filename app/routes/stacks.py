@@ -2,7 +2,7 @@ from ..core import *
 from ..backup_tool import demux
 from ..backups import rewrite_host_ips, get_runs
 from ..recovery import delete_volume_retry, project_containers
-from ..stacks import (parse_env, format_env, content_hash, check_stack, add_version, get_versions, run_create, run_update, start_job, _volumes)
+from ..stacks import (parse_env, format_env, content_hash, check_stack, add_version, get_versions, run_create, run_update, start_job, remember_current, _volumes)
 
 
 def _can(session):
@@ -43,7 +43,7 @@ def _pending_migration(stack_id):
 
 
 def _claim(stack, deleting=False):
-    if stack["Id"] in active_backups or get_runs("stack_name=? AND status='running'", (stack["Name"],)):
+    if stack["Id"] in active_backups or "update:" + stack["Name"] in active_backups or get_runs("stack_name=? AND status='running'", (stack["Name"],)):
         raise HTTPException(409, "Se stackem právě pracuje záloha nebo jiné nasazení")
     if active_migration_ids(stack["Id"]):
         raise HTTPException(409, "Právě probíhá migrace tohoto stacku")
@@ -70,10 +70,15 @@ def _refuse(check):
 @app.get("/api/deploy")
 async def deploy_list(session=Depends(_read)):
     nodes = await _nodes()
+    from ..updates import get_configs, current_version
+    stacks = await get_stacks(); by_name = {s["Name"]: s for s in stacks}
+    offered = {c["stack_name"]: c["check"]["available"]["label"] for c in get_configs() if c["check"] and c["check"]["available"]
+               and c["stack_name"] in by_name and c["check"]["current"] == current_version(by_name[c["stack_name"]], c["options"])}
     return {"nodes": [{"id": i, "name": n} for i, n in nodes.items()],
+            "updates": offered,
             "recent": [{k: v[k] for k in ("id", "stack_name", "created_at", "username", "kind", "status", "message")} for v in get_versions("kind!='current'", ())[:10]],
             "stacks": sorted(({"id": s["Id"], "name": s["Name"], "status": s.get("Status"), "endpoint": nodes[int(s["EndpointId"])], "endpoint_id": s["EndpointId"]}
-                              for s in await get_stacks() if int(s["EndpointId"]) in nodes and not s["Name"].startswith("dsm-")), key=lambda s: s["name"])}
+                              for s in stacks if int(s["EndpointId"]) in nodes and not s["Name"].startswith("dsm-")), key=lambda s: s["name"])}
 
 
 @app.get("/api/deploy/stacks/{stack_id}")
@@ -151,10 +156,7 @@ async def deploy_update(stack_id: int, request: Request, session=Depends(_write)
             raise HTTPException(409, "Stack mezitím někdo změnil. Otevři ho znovu, ať změnu nepřepíšeš.")
         check = await check_stack(stack["Name"], stack["EndpointId"], str(p.get("compose") or ""), env, stack)
         _refuse(check)
-        # Keep what runs now, even when it was last changed in Portainer or by adding a domain.
-        latest = next(iter(get_versions("stack_name=? AND status IN ('ok','warning')", (stack["Name"],))), None)
-        if not latest or content_hash(latest["compose"], latest["env"]) != content_hash(*previous):
-            add_version(stack["Name"], stack["EndpointId"], *previous, session["user"], "current", "ok", "Stav před úpravou")
+        remember_current(stack, previous, session["user"])
         version_id = add_version(stack["Name"], stack["EndpointId"], check["compose"], env, session["user"], "update")
     except BaseException:
         active_backups.discard(stack["Id"])
@@ -192,6 +194,7 @@ async def deploy_delete(stack_id: int, request: Request, session=Depends(_write)
         with db() as conn:
             conn.execute("DELETE FROM backup_policies WHERE stack_name=?", (name,))
             conn.execute("DELETE FROM stack_versions WHERE stack_name=?", (name,))
+            conn.execute("DELETE FROM stack_updates WHERE stack_name=?", (name,))
         failed = []
         for volume in volumes:
             try:

@@ -222,6 +222,13 @@ def get_versions(where, args):
     return [{**dict(r), "env": json.loads(r["env_json"])} for r in rows]
 
 
+def remember_current(stack, previous, username):
+    """Keep what runs now, even when it was last changed in Portainer or by adding a domain."""
+    latest = next(iter(get_versions("stack_name=? AND status IN ('ok','warning')", (stack["Name"],))), None)
+    if not latest or content_hash(latest["compose"], latest["env"]) != content_hash(*previous):
+        add_version(stack["Name"], stack["EndpointId"], *previous, username, "current", "ok", "Stav před úpravou")
+
+
 def mark_interrupted_deployments():
     with db() as conn:
         conn.execute("UPDATE stack_versions SET status='warning', message='DSM se během nasazení restartoval, zkontroluj stav stacku' WHERE status='deploying'")
@@ -258,6 +265,7 @@ async def _finish(version_id, endpoint_id, name):
         set_version(version_id, "warning", "Nasazeno, ale neběží správně: " + ", ".join(problems) + ". Podívej se do logů.")
     else:
         set_version(version_id, "ok", "Nasazeno, kontejnery běží")
+    return not problems
 
 
 async def _volumes(endpoint_id, name):
@@ -283,11 +291,19 @@ async def run_create(version_id, name, endpoint_id, compose, env):
     await _finish(version_id, endpoint_id, name)
 
 
-async def run_update(version_id, stack, compose, env, previous, pull):
+async def run_update(version_id, stack, compose, env, previous, pull, healthy_within=0):
+    """Return True when the new version runs. With healthy_within, containers that do not get
+    healthy in that many seconds count as a failure and bring the previous version back."""
     stack_id, endpoint_id = stack["Id"], stack["EndpointId"]
     try:
         await update_stack(stack_id, endpoint_id, compose, env, prune=True, pull=pull)
         await wait_stack_deployed(stack_id)
+        if healthy_within:
+            await asyncio.sleep(5)
+            problems = await container_problems(endpoint_id, stack["Name"], healthy_within)
+            if problems:
+                raise RuntimeError("Nová verze neběží správně: " + ", ".join(problems))
+            return True
     except Exception as exc:
         message = _error(exc)
         try:
@@ -295,11 +311,13 @@ async def run_update(version_id, stack, compose, env, previous, pull):
             await update_stack(stack_id, endpoint_id, previous[0], previous[1], prune=True)
             await wait_stack_deployed(stack_id)
             message += " · Vrátil jsem předchozí verzi."
+            if healthy_within and (problems := await container_problems(endpoint_id, stack["Name"])):
+                message += " Ani ta ale neběží správně: " + ", ".join(problems) + "."
         except Exception as restore:
             message += " · Předchozí verzi se nepodařilo vrátit: " + _error(restore)
         set_version(version_id, "failed", message)
-        return
-    await _finish(version_id, endpoint_id, stack["Name"])
+        return False
+    return await _finish(version_id, endpoint_id, stack["Name"])
 
 
 def start_job(version_id, claim, work):

@@ -1,0 +1,40 @@
+/* Stack page, tab Updates: source, offered version, start, key for the application. */
+const upUrl=id=>DP+"/stacks/"+id+"/updates";
+const upVersion=v=>/^[0-9a-f]{40}$/.test(v||"")?v.slice(0,7):v==="latest"?"neznámá (latest)":v;
+async function loadStackUpdates(id){
+ const box=rbEl("stackUpdates");box.innerHTML="<div class='muted'>Načítám…</div>";let d;
+ try{d=await dpGet(upUrl(id))}catch(e){box.innerHTML="<div class='error'>"+esc(e.message)+"</div>";return}
+ if(selectedStackId!==id)return;renderStackUpdates(id,d);
+}
+function renderStackUpdates(id,d){
+ const box=rbEl("stackUpdates");box.innerHTML="";const o=d.options,c=d.check;
+ if(!o){box.innerHTML="<div class='muted rbHelp'>DSM může hlídat nové verze na GitHubu a nasadit je tlačítkem, tady i přímo v aplikaci.</div>";openUpdateForm(id,d,box);return}
+ const a=c&&c.available,running=d.last&&d.last.status==="deploying";
+ const state=rbItem(a?"Nová verze "+a.label:c&&c.error?"Kontrola se nepodařila":"Aplikace je aktuální",[
+  c?"Běží "+upVersion(c.current)+" · kanál "+(o.channel==="dev"?"vývoj":"vydané verze")+" · zkontrolováno "+rbDate(c.checked_at):"",
+  c&&c.error?{css:"certBad",text:c.error}:"",c&&c.customised?{css:"certWarn",text:"Compose v DSM se liší od repozitáře. Aktualizace ho nahradí a ruční úpravy se ztratí. Aby zůstaly, smaž v nastavení cestu k compose."}:"",
+  d.last?{css:({ok:"certOk",failed:"certBad",warning:"certWarn"})[d.last.status]||"muted",text:"Poslední aktualizace "+rbDate(d.last.created_at)+" · "+d.last.username+" · "+d.last.message}:""],
+  [rbButton("Zkontrolovat",async()=>{await rbSend("POST",upUrl(id)+"/check");await loadStackUpdates(id)})].concat(a&&!running?[rbButton("Aktualizovat na "+a.label,async()=>{
+   if(!confirm("Aktualizovat "+selectedDetail.stack.name+" na "+a.label+"?\n\n"+(o.snapshot?"Nejdřív se uloží snapshot dat, stack se kvůli tomu krátce zastaví. ":"Snapshot dat je vypnutý. ")+"Když nová verze nenaběhne, DSM vrátí předchozí. Data se sama nevrací."))return;
+   await deploySend("POST",upUrl(id)+"/run",{target:a.target},selectedDetail.stack.name)},"")]:[]));
+ box.appendChild(state);
+ if(a&&a.notes.length){const n=document.createElement("div");n.className="item";n.innerHTML="<strong>Co je nového</strong>"+a.notes.map(x=>"<div class='upNote'>"+esc(x.title)+(x.date?" <span class='muted'>"+rbDate(x.date)+"</span>":"")+(x.body?"<div class='muted upBody'>"+esc(x.body)+"</div>":"")+"</div>").join("");box.appendChild(n)}
+ const lines=d.key?["Aplikace smí zjistit nabízenou verzi a spustit aktualizaci. K ničemu jinému klíč neslouží.",d.reads.length?{css:"certOk",text:"Compose klíč předává aplikaci přes "+d.reads.join(", ")+"."}:{css:"certWarn",text:"Compose zatím klíč aplikaci nepředává. Přidej službě do environment: DSM_UPDATE_URL: ${DSM_UPDATE_URL:-} a DSM_UPDATE_TOKEN: ${DSM_UPDATE_TOKEN:-}"}]:["Aplikace pak nepotřebuje přístup do Portaineru. DSM vloží klíč do proměnných stacku a jednou ho znovu nasadí."];
+ if(d.url_error)lines.push({css:"certWarn",text:d.url_error});else lines.push("Adresa DSM pro aplikaci: "+d.url);
+ const make=async()=>{if(!confirm((d.key?"Vytvořit nový klíč? Dosavadní přestane platit. ":"")+"Stack se teď znovu nasadí, aby klíč dostal."))return;await deploySend("POST",upUrl(id)+"/key",null,selectedDetail.stack.name)};
+ box.appendChild(rbItem("Tlačítko v aplikaci · "+(d.key?"zapnuté":"vypnuté"),lines,d.key?[rbButton("Nový klíč",make),rbButton("Zneplatnit",async()=>{if(!confirm("Zneplatnit klíč? Tlačítko v aplikaci přestane fungovat."))return;await rbSend("DELETE",upUrl(id)+"/key");await loadStackUpdates(id)},"danger")]:[rbButton("Zapnout",make)]));
+ const s=document.createElement("div");box.appendChild(rbItem("Zdroj",[o.repo+(o.path?" · "+o.path:" · compose se nemění"),"Proměnná "+o.variable+(o.snapshot?" · snapshot před aktualizací":" · bez snapshotu")],[rbButton("Upravit",()=>{s.innerHTML="";openUpdateForm(id,d,s)}),
+  rbButton("Přestat sledovat",async()=>{if(!confirm("Přestat sledovat nové verze? Klíč aplikace přestane platit."))return;await rbSend("DELETE",upUrl(id));await loadStackUpdates(id)})]));box.appendChild(s);
+}
+function openUpdateForm(id,d,parent){
+ const o=d.options||Object.assign({branch:"main",workflow:"ci.yml",channel:"release",snapshot:true,app_channel:false},d.suggest),f=document.createElement("div");f.className="item";
+ const at=x=>"value=\""+esc(x==null?"":x).replace(/"/g,"&quot;")+"\" spellcheck='false'";
+ f.innerHTML="<strong>Odkud brát nové verze</strong>"+(d.github_token?"":"<div class='certWarn rbHelp'>Pro soukromý repozitář nejdřív zadej token GitHubu v <a class='domain' href='#settings/integrations'>Nastavení → Integrace</a>.</div>")+
+  "<div class='formgrid settingsGrid rbHelp'>"+rbField("Repozitář na GitHubu","upRepo",at(o.repo)+" placeholder='itsit-cz/IS'")+rbField("Proměnná s verzí v compose","upVariable",at(o.variable)+" placeholder='IS_VERSION'")+rbField("Cesta k compose v repozitáři","upPath",at(o.path)+" placeholder='prázdné = compose neměnit'")+
+  "<label>Které verze<select id='upChannel'><option value='release'>Vydané verze (Releases)</option><option value='dev'>Vývoj, každá hotová změna ve větvi</option></select></label></div><div class='formgrid settingsGrid' id='upDev'>"+rbField("Větev","upBranch",at(o.branch))+rbField("Workflow, které staví image","upWorkflow",at(o.workflow))+"</div>"+
+  "<label class='rbCheck rbHelp'><input type='checkbox' id='upSnapshot'> Před aktualizací uložit snapshot dat (doporučeno)</label><label class='rbCheck'><input type='checkbox' id='upAppChannel'> Aplikace smí sama přepínat mezi vydanými verzemi a vývojem</label><div id='upError' class='error rbHelp'></div>";
+ const a=document.createElement("div");a.className="actions";if(d.options)a.appendChild(rbButton("Zrušit",()=>{parent.innerHTML=""}));
+ a.appendChild(rbButton("Uložit a zkontrolovat",async()=>{rbEl("upError").textContent="";try{await rbSend("PUT",upUrl(id),{repo:rbEl("upRepo").value,variable:rbEl("upVariable").value,path:rbEl("upPath").value,channel:rbEl("upChannel").value,branch:rbEl("upBranch").value,workflow:rbEl("upWorkflow").value,snapshot:rbEl("upSnapshot").checked,app_channel:rbEl("upAppChannel").checked});await loadStackUpdates(id)}catch(e){rbEl("upError").textContent=e.message}},""));
+ f.appendChild(a);parent.appendChild(f);rbEl("upChannel").value=o.channel;rbEl("upSnapshot").checked=o.snapshot;rbEl("upAppChannel").checked=o.app_channel;
+ const sync=()=>{rbEl("upDev").style.display=rbEl("upChannel").value==="dev"||rbEl("upAppChannel").checked?"":"none"};rbEl("upChannel").onchange=sync;rbEl("upAppChannel").onchange=sync;sync();
+}

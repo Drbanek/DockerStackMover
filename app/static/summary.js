@@ -34,9 +34,10 @@ async function loadSummary(force){
  (moves||[]).forEach(j=>{const r=j.result||{},name=r.stack||names.get(j.stack_id)||"Stack "+j.stack_id;
   if(j.status==="success"&&j.result&&!r.finalized)add("warn",name,"Přesun "+r.source+" → "+r.target+" čeká na potvrzení","stacks/moves");
   events.push({at:j.created_at,text:"Přesun · "+name,ok:j.status==="success"?1:j.status==="failed"?0:2,detail:r.target?r.source+" → "+r.target:"",href:"stacks/moves"})});
- if(backups)backups.runs.forEach(r=>events.push({at:r.created_at,text:(r.kind==="backup"?"Záloha · ":"Obnova · ")+rbStackLabel(r.stack_name),ok:r.status==="ok"?1:r.status==="failed"?0:2,detail:rbStatus(r.status),href:"backups/runs"}));
+ if(backups)backups.runs.forEach(r=>events.push({at:r.created_at,text:(({backup:"Záloha · ",restore:"Obnova · ",snapshot:"Snapshot · "})[r.kind]||"")+rbStackLabel(r.stack_name),ok:r.status==="ok"?1:r.status==="failed"?0:2,detail:rbStatus(r.status),href:"backups/runs"}));
  const byName=new Map(deploy?deploy.stacks.map(s=>[s.name,s.id]):[]);
- if(deploy)deploy.recent.forEach(v=>events.push({at:v.created_at,text:"Nasazení · "+v.stack_name,ok:v.status==="ok"?1:v.status==="deploying"?2:0,detail:v.username,href:byName.has(v.stack_name)?"stacks/"+byName.get(v.stack_name)+"/history":"stacks/list"}));
+ if(deploy)Object.entries(deploy.updates).forEach(([n,v])=>{if(byName.has(n))add("info",n,"Nová verze "+v+" je připravená k nasazení","stacks/"+byName.get(n)+"/updates")});
+ if(deploy)deploy.recent.forEach(v=>events.push({at:v.created_at,text:(v.kind==="app"?"Aktualizace · ":"Nasazení · ")+v.stack_name,ok:v.status==="ok"?1:v.status==="deploying"?2:0,detail:v.username,href:byName.has(v.stack_name)?"stacks/"+byName.get(v.stack_name)+"/history":"stacks/list"}));
  if(tiles.length){rbEl("summaryTiles").innerHTML=tiles.map(t=>"<a class='tile "+t[3]+"' href='#"+t[4]+"'><span>"+t[0]+"</span><strong>"+esc(t[1])+"</strong><small>"+esc(t[2])+"</small></a>").join("")}
  const order={bad:0,warn:1,info:2},icon={bad:"✕",warn:"!",info:"i"};issues.sort((a,b)=>order[a.level]-order[b.level]);
  const box=rbEl("summaryIssues");
