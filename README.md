@@ -86,7 +86,7 @@ curl -fsSL https://raw.githubusercontent.com/Drbanek/DockerStackMover/main/insta
 
 Instalátor připraví Docker, WireGuard identitu MGMT, bezpečné host helpery, DSM z GHCR a standardizuje CONTROL/MGMT na LAN suffix .9 a připraví centrální WireGuard HUB 10.200.0.1. UI je standardně na portu 8082. Při změně IP může být SSH spojení ukončeno; pokračuje se na nové .9 adrese.
 
-Po prvním přihlášení vytvoř administrátora a v Nastavení → Infrastruktura dokonči CONTROL infrastrukturu a inicializaci Portaineru. Další lokality a NODE/PROXY se nasazují přes Provisioning infrastruktury V2.
+Po prvním přihlášení vytvoř administrátora a v Servery → Přidat server dokonči CONTROL infrastrukturu a inicializaci Portaineru. Další lokality a NODE/PROXY se nasazují přes Provisioning infrastruktury V2.
 
 ## Provisioning
 
@@ -106,7 +106,7 @@ PROXY používá Traefik. Při cross-site migraci může DSM po healthchecku zm�
 sudo bash -c 'cd /opt/dockerstackmover && docker compose pull dockerstackmover && docker compose up -d --no-deps dockerstackmover'
 ~~~
 
-Aktualizaci lze spustit také z Nastavení → Systém.
+Aktualizaci lze spustit také z Nastavení → Aktualizace.
 
 ## CI / GHCR
 
