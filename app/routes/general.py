@@ -7,12 +7,12 @@ async def health():
     return {"status": "ok", "version": APP_VERSION}
 
 @app.get("/api/inventory")
-async def inventory(session=Depends(require_permission("migrations"))):
+async def inventory(session=Depends(require_permission("migrations", "stacks", "admin"))):
     endpoints = await get_endpoints(); stacks = await get_stacks(); enabled_ids = {int(e["Id"]) for e in migration_endpoints(endpoints)}; endpoint_names = {e["Id"]: e["Name"] for e in endpoints}
-    return [{"id": s["Id"], "name": s["Name"], "endpoint_id": s["EndpointId"], "endpoint": endpoint_names.get(s["EndpointId"], "Endpoint " + str(s["EndpointId"])), "status": s["Status"]} for s in stacks if int(s.get("EndpointId") or 0) in enabled_ids]
+    return [{"id": s["Id"], "name": s["Name"], "endpoint_id": s["EndpointId"], "endpoint": endpoint_names.get(s["EndpointId"], "Endpoint " + str(s["EndpointId"])), "status": s["Status"]} for s in stacks if int(s.get("EndpointId") or 0) in enabled_ids and not str(s["Name"]).startswith("dsm-")]
 
 @app.get("/api/stacks/{stack_id}/detail")
-async def stack_detail(stack_id: int, session=Depends(require_permission("migrations"))): return await build_detail(stack_id)
+async def stack_detail(stack_id: int, session=Depends(require_permission("migrations", "stacks", "admin"))): return await build_detail(stack_id)
 
 @app.get("/api/endpoints/settings")
 async def endpoint_settings_list(session=Depends(require_permission("admin"))):

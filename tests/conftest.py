@@ -96,6 +96,10 @@ class World:
                 self.add(eid, name + "-" + service + "-1", name, [] if helper or name != "shop" else ["shop_data"], "exited" if helper else "running")
             stack.update(Status=1, DeploymentStatus=[{"Status": 1}])
 
+    def stats(self):
+        usage = lambda total, system: {"cpu_usage": {"total_usage": total}, "system_cpu_usage": system, "online_cpus": 8}
+        return httpx.Response(200, json={"memory_stats": {"usage": 1 << 30}, "cpu_stats": usage(200, 2000), "precpu_stats": usage(100, 1000)})
+
     def dns(self, method, path, body):
         if "/domains/example.cz/" not in path:
             return httpx.Response(404)
@@ -167,8 +171,14 @@ class World:
                 return ok({"StatusCode": 0})
             if m[2] == "logs":
                 return httpx.Response(200, text="5")
+            if m[2] == "stats":
+                return self.stats()
             if m[2] == "exec":
                 return ok({}, 500)
+        if rest == "/info":
+            return ok({"MemTotal": 32 << 30, "NCPU": 8, "DockerRootDir": "/srv/docker"})
+        if rest == "/system/df":
+            return ok({"Volumes": [{"Name": v, "UsageData": {"Size": 1000}} for v in self.volumes[eid]], "Images": [{"RepoTags": ["nginx"], "Size": 500}]})
         if rest in ("/images/create", "/version"):
             return ok({})
         raise AssertionError("unexpected " + method + " " + path)

@@ -18,26 +18,56 @@ async function saveStackDomain(){
   if(!r.ok)throw new Error(d.detail||raw||("HTTP "+r.status));
   state.textContent="✓ "+d.host+" → "+d.service+":"+d.container_port+" · čekám na veřejné DNS, pak se publikuje Traefik routa a vydá certifikát";
   document.getElementById("stackDomainHost").value="";
-  await showDetail(selectedStackId);
+  await loadStackPage(selectedStackId,"domains");
  }catch(e){if(state)state.textContent="✕ "+String(e.message||e);else alert("Nové vydání certifikátu selhalo: "+String(e.message||e))}
 }
 async function deleteStackRoute(routeId,host){
  if(!selectedStackId||!confirm("Smazat směrování "+host+"?"))return;
  const state=document.getElementById("stackDomainState");state.textContent="Mažu směrování…";
- try{const r=await fetch("/api/stacks/"+selectedStackId+"/proxy/routes/"+Number(routeId),{method:"DELETE",headers:{"X-CSRF-Token":csrfToken}});if(!r.ok)throw new Error(await r.text());state.textContent="✓ Směrování smazáno.";await showDetail(selectedStackId)}catch(e){if(state)state.textContent="✕ "+String(e.message||e);else alert("Nové vydání certifikátu selhalo: "+String(e.message||e))}
+ try{const r=await fetch("/api/stacks/"+selectedStackId+"/proxy/routes/"+Number(routeId),{method:"DELETE",headers:{"X-CSRF-Token":csrfToken}});if(!r.ok)throw new Error(await r.text());state.textContent="✓ Směrování smazáno.";await loadStackPage(selectedStackId,"domains")}catch(e){if(state)state.textContent="✕ "+String(e.message||e);else alert("Nové vydání certifikátu selhalo: "+String(e.message||e))}
 }
 async function adoptLegacyRoute(host){
  if(!selectedStackId)return;
  const state=document.getElementById("stackDomainState");state.textContent="Přebírám "+host+" do DSM správy…";
  try{const r=await fetch("/api/stacks/"+selectedStackId+"/proxy/adopt",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrfToken},body:JSON.stringify({host:host})});const raw=await r.text();let d={};try{d=JSON.parse(raw)}catch(_){}
-  if(!r.ok)throw new Error(d.detail||raw||("HTTP "+r.status));state.textContent="✓ "+d.host+" převzato → "+d.service+":"+d.container_port+" · backend "+d.backend_port;await showDetail(selectedStackId)
+  if(!r.ok)throw new Error(d.detail||raw||("HTTP "+r.status));state.textContent="✓ "+d.host+" převzato → "+d.service+":"+d.container_port+" · backend "+d.backend_port;await loadStackPage(selectedStackId,"domains")
  }catch(e){if(state)state.textContent="✕ "+String(e.message||e);else alert("Nové vydání certifikátu selhalo: "+String(e.message||e))}
 }
-async function syncStackProxy(stackId,domainsBox){try{const r=await fetch("/api/stacks/"+Number(stackId)+"/proxy/sync",{method:"POST",headers:{"X-CSRF-Token":csrfToken}});const raw=await r.text();if(!r.ok)throw new Error(raw);const d=JSON.parse(raw);if(d.configured){const x=document.createElement("div");x.className="item checkOk";x.textContent="✓ Traefik synchronizován · "+d.site+" · backend "+d.lan_ip;domainsBox.appendChild(x)}}catch(e){const x=document.createElement("div");x.className="item checkError";x.textContent="× Traefik sync: "+e.message;domainsBox.appendChild(x)}}
-async function loadStacks(){const table=document.getElementById("stacks");table.innerHTML='<tr><td colspan="5">Načítám...</td></tr>';try{const stacks=await getJson("/api/inventory");table.innerHTML="";stacks.forEach(function(stack){const tr=document.createElement("tr");const status=stack.status===1?'<span class="badge running">Running</span>':'<span class="badge stopped">Stopped</span>';tr.innerHTML="<td><strong>"+esc(stack.name)+"</strong></td><td>"+esc(stack.endpoint)+"</td><td>"+status+"</td><td class='stackSsl' data-stack='"+Number(stack.id)+"'><span class='muted'>…</span></td><td><button onclick=\"showDetail("+Number(stack.id)+")\">Detail</button></td>";table.appendChild(tr)});loadCertOverview(false)}catch(error){table.innerHTML='<tr><td colspan="5" class="error">'+esc(error.message)+"</td></tr>"}}
-async function showDetail(id){loadAdvisor(id);selectedStackId=Number(id);document.getElementById("movePanel").style.display="none";const detail=document.getElementById("detail");detail.style.display="block";document.getElementById("detailTitle").textContent="Načítám...";try{const data=await getJson("/api/stacks/"+Number(id)+"/detail");selectedDetail=data;document.getElementById("detailTitle").textContent="Detail: "+data.stack.name;document.getElementById("node").textContent=data.stack.endpoint;document.getElementById("containerCount").textContent=data.containers.length;document.getElementById("volumeCount").textContent=data.volumes.length;const domains=document.getElementById("domains");domains.innerHTML="";const domainInput=document.getElementById("stackDomainHost");if(domainInput)domainInput.value="";if(data.domains.length===0)domains.innerHTML='<div class="muted">Žádné směrování</div>';else {data.domains.forEach(function(domain){const item=document.createElement("div");item.className="item domain";const label=document.createElement("span");label.textContent=(domain.https?"https":"http")+"://"+domain.host+" → "+(domain.managed&&domain.service?domain.service+":"+domain.container_port:"backend "+domain.port+(domain.service?" · "+domain.service:""));item.appendChild(label);if(domain.managed&&domain.id){const del=document.createElement("button");del.className="danger";del.style.marginLeft="10px";del.textContent="Smazat";del.onclick=()=>deleteStackRoute(domain.id,domain.host);item.appendChild(del)}else if(domain.legacy){const adopt=document.createElement("button");adopt.className="secondary";adopt.style.marginLeft="10px";adopt.textContent="Převzít do správy";adopt.onclick=()=>adoptLegacyRoute(domain.host);item.appendChild(adopt)}const cert=document.createElement("div");cert.className="certInfo muted";cert.dataset.host=String(domain.host||"").toLowerCase();cert.textContent="Certifikát: načítám…";item.appendChild(cert);domains.appendChild(item)});await syncStackProxy(id,domains);loadStackCerts(id)}await loadProxyCandidates();const containers=document.getElementById("containers");containers.innerHTML="";data.containers.forEach(function(container){const item=document.createElement("div");item.className="item";const title=document.createElement("strong");title.textContent=container.name;const image=document.createElement("div");image.className="muted";image.textContent=container.image;const status=document.createElement("div");status.textContent=container.status;item.appendChild(title);item.appendChild(image);item.appendChild(status);containers.appendChild(item)});const volumes=document.getElementById("volumes");volumes.innerHTML="";if(data.volumes.length===0)volumes.innerHTML='<div class="muted">Žádné named volumes</div>';else data.volumes.forEach(function(volume){const item=document.createElement("div");item.className="item";const title=document.createElement("strong");title.textContent=volume.name;const driver=document.createElement("div");driver.className="muted";driver.textContent="Driver: "+volume.driver;item.appendChild(title);item.appendChild(driver);volumes.appendChild(item)});detail.scrollIntoView({behavior:"smooth"})}catch(error){document.getElementById("detailTitle").textContent="Chyba";document.getElementById("containers").innerHTML='<div class="error">'+esc(error.message)+"</div>"}}
-async function openMove(){if(!selectedStackId||!selectedDetail)return;const panel=document.getElementById("movePanel");panel.style.display="block";document.getElementById("moveTitle").textContent="Přesunout: "+selectedDetail.stack.name;document.getElementById("moveSource").textContent=selectedDetail.stack.endpoint;document.getElementById("preflight").innerHTML="";const select=document.getElementById("targetSelect");select.innerHTML='<option>Načítám...</option>';try{const data=await getJson("/api/stacks/"+selectedStackId+"/targets");select.innerHTML="";if(data.targets.length===0){const option=document.createElement("option");option.textContent="Žádný dostupný cílový NODE";option.value="";select.appendChild(option)}else data.targets.forEach(function(target){const option=document.createElement("option");option.value=target.id;option.textContent=target.name;select.appendChild(option)});panel.scrollIntoView({behavior:"smooth"})}catch(error){select.innerHTML="";document.getElementById("preflight").innerHTML='<div class="error item">'+esc(error.message)+"</div>"}}
-function closeMove(){document.getElementById("movePanel").style.display="none"}
+async function syncStackProxy(stackId){const state=document.getElementById("stackDomainState");state.className="muted";state.textContent="Synchronizuji Traefik…";try{const r=await fetch("/api/stacks/"+Number(stackId)+"/proxy/sync",{method:"POST",headers:{"X-CSRF-Token":csrfToken}});const raw=await r.text();let d={};try{d=JSON.parse(raw)}catch(_){}if(!r.ok)throw new Error(d.detail||raw);state.textContent=d.configured?"✓ Traefik synchronizován · "+d.site+" · backend "+d.lan_ip:"Traefik nemá co nastavit"+(d.reason?" · "+d.reason:"")}catch(e){state.className="error";state.textContent="✕ "+e.message}}
+let stackRows=[];
+async function loadStacks(){
+ const box=document.getElementById("stacks");loading(box,"Načítám stacky…");
+ try{stackRows=await getJson("/api/inventory")}catch(error){if(!box.dataset.ready)box.innerHTML='<div class="error item">'+esc(error.message)+"</div>";return error}
+ loaded(box);stackRows.sort((a,b)=>a.name.localeCompare(b.name));renderStackList();if(hasPerm("dashboard_read"))loadCertOverview(false);
+}
+function renderStackList(){
+ const box=document.getElementById("stacks"),q=document.getElementById("stackFilter").value.trim().toLowerCase(),certs=(certOverview&&certOverview.certs)||[],hosts=s=>certs.filter(c=>Number(c.stack_id)===Number(s.id)).map(c=>c.host);
+ const rows=stackRows.filter(s=>!q||[s.name,s.endpoint].concat(hosts(s)).some(x=>String(x).toLowerCase().includes(q)));
+ box.innerHTML=rows.map(s=>"<a class='stackRow' href='#stacks/"+Number(s.id)+"'><strong>"+esc(s.name)+"</strong><span class='muted'>"+esc(s.endpoint)+"</span><span>"+dpBadge(s.status)+"</span><span class='stackSsl' data-stack='"+Number(s.id)+"'></span></a>").join("")||"<div class='muted'>"+(stackRows.length?"Nic neodpovídá hledání.":"Na serverech zatím není žádný stack.")+"</div>";
+ renderStackSsl(certs);
+}
+function renderDomains(data){
+ const domains=document.getElementById("domains");domains.innerHTML=data.domains.length?"":'<div class="muted">Zatím žádná doména</div>';
+ data.domains.forEach(domain=>{
+  const actions=[];if(domain.managed&&domain.id&&hasPerm("migrations")){const b=rbButton("Smazat",()=>deleteStackRoute(domain.id,domain.host),"danger");actions.push(b)}else if(domain.legacy&&hasPerm("migrations"))actions.push(rbButton("Převzít do správy",()=>adoptLegacyRoute(domain.host)));
+  const item=rbItem("",[],actions),text=item.firstChild,host=String(domain.host||"");
+  text.innerHTML="<a class='domain' target='_blank' rel='noopener' href='"+(domain.https?"https":"http")+"://"+esc(host)+"'>"+esc(host)+"</a> <span class='muted'>→ "+esc(domain.managed&&domain.service?domain.service+":"+domain.container_port:"backend "+domain.port+(domain.service?" · "+domain.service:""))+"</span>";
+  const cert=document.createElement("div");cert.className="certInfo muted";cert.dataset.host=host.toLowerCase();cert.textContent="Certifikát: načítám…";text.appendChild(cert);domains.appendChild(item)});
+ if(data.domains.length)loadStackCerts(data.stack.id);
+}
+let movePolling=null;
+async function openMove(){
+ const id=selectedStackId,select=document.getElementById("targetSelect"),form=document.getElementById("moveForm"),box=document.getElementById("preflight");
+ // A running or unconfirmed move is picked up again, also after a page reload.
+ try{const job=(await getJson("/api/migrations")).find(j=>j.stack_id===id&&["queued","running","rollback"].includes(j.status)||j.status==="success"&&j.result&&!j.result.finalized&&[j.stack_id,j.result.target_stack_id].includes(id));
+  if(selectedStackId!==id)return;
+  if(job){form.style.display="none";renderMigration(job);if(job.status!=="success"&&movePolling!==job.id)pollMigration(job.id);return}
+ }catch(_){}
+ form.style.display="";box.innerHTML="";select.innerHTML="<option>Načítám…</option>";
+ try{const data=await getJson("/api/stacks/"+id+"/targets");select.innerHTML="";data.targets.forEach(t=>select.add(new Option(t.name,t.id)));if(!data.targets.length)select.add(new Option("Žádný dostupný cílový NODE",""))}
+ catch(error){select.innerHTML="";box.innerHTML='<div class="error item">'+esc(error.message)+"</div>";return}
+ if(select.value)loadAdvisor(id);
+}
 const preflightSteps=[["source_target","Zdroj a cíl"],["target_ready","Připravenost cíle"],["stack_name","Kolize názvu stacku"],["ports","Kolize portů"],["volumes","Kolize volumes"],["bind_mounts","Bind mounty"],["proxy_lan_ip","Proxy LAN IP"],["proxy_site","Proxy lokality"],["dns_cutover","DNS cutover"],["data_capacity","Kapacita DATA /srv"]];
 function renderPreflightProgress(box){
  box.innerHTML="<div style='margin-top:12px'><strong>Průběh pre-flight kontroly</strong></div>"+preflightSteps.map((x,i)=>"<div id='preflight-step-"+x[0]+"' style='padding:3px 0'><span class='preflightIcon' style='display:inline-block;width:22px'>"+(i===0?"◌":"○")+"</span><span>"+esc(x[1])+"</span><small class='muted preflightDetail' style='margin-left:8px'></small></div>").join("");
@@ -111,13 +141,13 @@ async function renewStackCert(stackId,host){
 let certOverview=null,certOverviewPromise=null,certOverviewTimer=null;
 function certIssuer(c){const iss=String(c.issuer||""),io=(iss.match(/O\s*=\s*([^,\/]+)/)||[])[1]||"",icn=(iss.match(/CN\s*=\s*([^,\/]+)/)||[])[1]||"";return((io?io.trim()+" ":"")+icn.trim()).trim()||iss}
 function certLevel(c){if(c.task&&c.task.state==="running")return"pending";if(!c.valid)return"bad";if(c.days_left!=null&&c.days_left<14)return"warn";return"ok"}
-function certShort(c){if(c.task&&c.task.state==="running")return"⏳ "+c.task.message;if(c.error)return"✕ "+c.error;if(!c.not_after)return"⚠ certifikát nenalezen";if(!c.valid)return"⚠ neplatný"+(c.default_cert?" (Traefik default)":"");return"🔒 do "+fmtCertDate(c.not_after).split(" ")[0]+" ("+c.days_left+" dní)"}
+function certShort(c){if(c.task&&c.task.state==="running")return"⏳ "+c.task.message;if(c.error)return"✕ "+c.error;if(!c.not_after)return"⚠ certifikát nenalezen";if(!c.valid)return"⚠ neplatný"+(c.default_cert?" (Traefik default)":"");return"🔒 do "+new Date(c.not_after).toLocaleDateString("cs-CZ")+" ("+c.days_left+" dní)"}
 async function loadCertOverview(force){
  if(certOverviewPromise&&!force)return certOverviewPromise;
- const box=document.getElementById("dashboardCerts");if(box&&(force||!certOverview))box.innerHTML='<div class="muted">Kontroluji certifikáty na PROXY serverech…</div>';
+ const box=document.getElementById("dashboardCerts");if(box&&!certOverview)box.innerHTML='<div class="muted">Kontroluji certifikáty na PROXY serverech…</div>';if(force)rbEl("refreshState").textContent="Kontroluji certifikáty na PROXY serverech…";
  certOverviewPromise=(async()=>{
-  try{certOverview=await getJson("/api/proxy/certs"+(force?"?refresh=1":""));renderCertOverview()}
-  catch(e){if(box)box.innerHTML='<div class="error item">'+esc(e.message||e)+'</div>';document.querySelectorAll(".stackSsl").forEach(td=>td.innerHTML="<span class='certBad'>chyba</span>")}
+  try{certOverview=await getJson("/api/proxy/certs"+(force?"?refresh=1":""));renderCertOverview();if(force)rbEl("refreshState").textContent="Zkontrolováno "+new Date().toLocaleTimeString("cs-CZ")}
+  catch(e){if(box&&!certOverview)box.innerHTML='<div class="error item">'+esc(e.message||e)+'</div>';document.querySelectorAll(".stackSsl").forEach(td=>td.innerHTML="<span class='certBad'>chyba</span>")}
   finally{certOverviewPromise=null}
  })();
  return certOverviewPromise;
@@ -132,21 +162,22 @@ function renderCertOverview(){
    let html="<div class='certSummary'><span class='certOk'>"+(certs.length-bad-warn)+" v pořádku</span>"+(warn?" · <span class='certWarn'>"+warn+" brzy vyprší</span>":"")+(bad?" · <span class='certBad'>"+bad+" neplatných</span>":"")+"<span class='muted'> · kontrola "+fmtCertDate(certOverview.checked_at)+"</span></div>";
    html+="<div class='tableWrap'><table class='certTable'><thead><tr><th>DOMÉNA</th><th>STACK</th><th>VYDAVATEL</th><th>VYDÁN</th><th>PLATNÝ DO</th><th>ZBÝVÁ</th><th>STAV</th><th></th></tr></thead><tbody>";
    certs.forEach((c,i)=>{const lvl=certLevel(c);const stateTxt=lvl==="pending"?"⏳ "+esc(c.task.message):lvl==="bad"?"⚠ "+(c.error?esc(c.error):c.default_cert?"Traefik default – nevydán":esc(c.verify||"neplatný")):lvl==="warn"?"brzy vyprší":"✓ platný";const taskNote=c.task&&c.task.state==="error"?"<div class='certBad'>✕ "+esc(c.task.message)+"</div>":c.task&&c.task.state==="ok"?"<div class='certOk'>✓ "+esc(c.task.message)+"</div>":"";
-    const real=c.not_after&&!c.default_cert;html+="<tr class='cert-"+lvl+"'><td><a href='https://"+esc(c.host)+"' target='_blank' rel='noopener'>"+esc(c.host)+"</a></td><td><a href='#' data-open-stack='"+Number(c.stack_id||0)+"'>"+esc(c.stack||"—")+"</a></td><td>"+esc(real?certIssuer(c):"—")+"</td><td>"+esc(real?fmtCertDate(c.not_before):"—")+"</td><td>"+esc(real?fmtCertDate(c.not_after):"—")+"</td><td>"+(real&&c.days_left!=null?esc(c.days_left)+" dní":"—")+"</td><td class='cert"+(lvl==="ok"?"Ok":lvl==="warn"?"Warn":lvl==="bad"?"Bad":"Pending")+"'>"+stateTxt+taskNote+"</td><td>"+(c.stack_id&&(typeof hasPerm!=="function"||hasPerm("migrations"))?"<button class='secondary' data-renew='"+i+"'"+(lvl==="pending"?" disabled":"")+">Vygenerovat nový</button>":"")+"</td></tr>"});
+    const real=c.not_after&&!c.default_cert;html+="<tr class='cert-"+lvl+"'><td><a href='https://"+esc(c.host)+"' target='_blank' rel='noopener'>"+esc(c.host)+"</a></td><td><a href='#"+(c.stack_id?"stacks/"+Number(c.stack_id):"stacks")+"'>"+esc(c.stack||"—")+"</a></td><td>"+esc(real?certIssuer(c):"—")+"</td><td>"+esc(real?fmtCertDate(c.not_before):"—")+"</td><td>"+esc(real?fmtCertDate(c.not_after):"—")+"</td><td>"+(real&&c.days_left!=null?esc(c.days_left)+" dní":"—")+"</td><td class='cert"+(lvl==="ok"?"Ok":lvl==="warn"?"Warn":lvl==="bad"?"Bad":"Pending")+"'>"+stateTxt+taskNote+"</td><td>"+(c.stack_id&&(typeof hasPerm!=="function"||hasPerm("migrations"))?"<button class='secondary' data-renew='"+i+"'"+(lvl==="pending"?" disabled":"")+">Vygenerovat nový</button>":"")+"</td></tr>"});
    html+="</tbody></table></div>";
-   if(certOverview.errors&&certOverview.errors.length)html+="<div class='error'>"+certOverview.errors.map(esc).join("<br>")+"</div>";
+   if(certOverview.errors&&certOverview.errors.length)html+="<div class='error rbHelp'>"+certOverview.errors.map(esc).join("<br>")+"</div>";
    box.innerHTML=html;
    box.querySelectorAll("[data-renew]").forEach(b=>{const c=certs[Number(b.dataset.renew)];b.onclick=()=>renewStackCert(c.stack_id,c.host)});
-   box.querySelectorAll("[data-open-stack]").forEach(a=>{a.onclick=async ev=>{ev.preventDefault();const id=Number(a.dataset.openStack);if(!id)return;showTab("migrations",document.getElementById("tabButtonMigrations"));await showDetail(id)}});
   }
  }
  // dashboard stack cards: colour domain pills and add expiry line
  document.querySelectorAll(".stackCard .stackDomains .domain[data-host]").forEach(p=>{const c=certs.find(x=>x.host===p.dataset.host);p.classList.remove("cert-ok","cert-warn","cert-bad","cert-pending");if(!c)return;p.classList.add("cert-"+certLevel(c));p.title=certShort(c)});
  document.querySelectorAll(".stackCard[data-stack]").forEach(card=>{const own=certs.filter(c=>Number(c.stack_id)===Number(card.dataset.stack));let line=card.querySelector(".stackSslLine");if(!own.length){if(line)line.remove();return}if(!line){line=document.createElement("div");line.className="stackSslLine";card.appendChild(line)}line.innerHTML=stackSslSummary(own)});
- // stack table column
- document.querySelectorAll(".stackSsl[data-stack]").forEach(td=>{const own=certs.filter(c=>Number(c.stack_id)===Number(td.dataset.stack));td.innerHTML=own.length?stackSslSummary(own):"<span class='muted'>—</span>"});
+ renderStackSsl(certs);
  clearTimeout(certOverviewTimer);
  if(certs.some(c=>c.task&&c.task.state==="running"))certOverviewTimer=setTimeout(()=>loadCertOverview(false),10000);
+}
+function renderStackSsl(certs){
+ document.querySelectorAll(".stackSsl[data-stack]").forEach(td=>{const own=certs.filter(c=>Number(c.stack_id)===Number(td.dataset.stack));td.innerHTML=own.length?stackSslSummary(own):"<span class='muted'>—</span>"});
 }
 function stackSslSummary(own){
  const lvls=own.map(certLevel);const worst=lvls.includes("bad")?"bad":lvls.includes("warn")?"warn":lvls.includes("pending")?"pending":"ok";

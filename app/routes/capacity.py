@@ -503,18 +503,38 @@ async def agent_disk_usage(endpoint_id):
         return {"path": display_path, "total": total, "used": used, "free": free, "percent": round(used / total * 100, 1)}
     return normalize("data", "/srv"), normalize("system", "/var/lib/docker")
 
+DISK_USAGE_TTL = 300
+_disk_usage = {}
+
+async def docker_disk_usage(endpoint_id):
+    """/system/df walks every volume on the NODE, so a dashboard refresh must not repeat it."""
+    now = asyncio.get_running_loop().time(); cached = _disk_usage.get(endpoint_id)
+    if cached and 0 <= now - cached[0] < DISK_USAGE_TTL: return cached[1]
+    r = await docker_request(endpoint_id, "GET", "/system/df", timeout=120)
+    data = r.json() if r.status_code == 200 else {}
+    if data: _disk_usage[endpoint_id] = (now, data)
+    return data
+
+async def gather_limited(items, action, limit=8):
+    gate = asyncio.Semaphore(limit)
+    async def run(item):
+        async with gate: return await action(item)
+    return await asyncio.gather(*(run(item) for item in items))
+
 async def node_capacity(endpoint):
     endpoint_id = endpoint["Id"]; info_r = await docker_request(endpoint_id, "GET", "/info")
     if info_r.status_code != 200: raise RuntimeError("Docker info failed for " + endpoint["Name"] + ": " + info_r.text)
-    info = info_r.json(); df_r = await docker_request(endpoint_id, "GET", "/system/df"); df = df_r.json() if df_r.status_code == 200 else {}; total_ram = int(info.get("MemTotal") or 0); cpus = int(info.get("NCPU") or 0)
+    info = info_r.json(); df = await docker_disk_usage(endpoint_id); total_ram = int(info.get("MemTotal") or 0); cpus = int(info.get("NCPU") or 0)
     containers_r = await docker_request(endpoint_id, "GET", "/containers/json?all=0"); containers = containers_r.json() if containers_r.status_code == 200 else []
     used_ram = 0; cpu_percent_total = 0.0; running = 0
-    for container in containers:
-        cid = container.get("Id")
-        if not cid: continue
-        stats_r = await docker_request(endpoint_id, "GET", f"/containers/{cid}/stats?stream=false")
-        if stats_r.status_code != 200: continue
-        stats = stats_r.json(); mem = stats.get("memory_stats", {}); usage = int(mem.get("usage") or 0); cache = int((mem.get("stats") or {}).get("cache") or 0); used_ram += max(0, usage - cache)
+    # Docker needs over a second per container to measure CPU, so ask in parallel.
+    async def container_stats(container):
+        try: r = await docker_request(endpoint_id, "GET", "/containers/" + container["Id"] + "/stats?stream=false")
+        except httpx.HTTPError: return None
+        return r.json() if r.status_code == 200 else None
+    for stats in await gather_limited(containers, container_stats, 16):
+        if not stats: continue
+        mem = stats.get("memory_stats", {}); usage = int(mem.get("usage") or 0); cache = int((mem.get("stats") or {}).get("cache") or 0); used_ram += max(0, usage - cache)
         cpu = stats.get("cpu_stats", {}); precpu = stats.get("precpu_stats", {}); cpu_delta = int((cpu.get("cpu_usage") or {}).get("total_usage") or 0) - int((precpu.get("cpu_usage") or {}).get("total_usage") or 0); system_delta = int(cpu.get("system_cpu_usage") or 0) - int(precpu.get("system_cpu_usage") or 0); online = int(cpu.get("online_cpus") or cpus or 1)
         if cpu_delta > 0 and system_delta > 0: cpu_percent_total += cpu_delta / system_delta * online * 100.0
         running += 1
@@ -535,52 +555,58 @@ async def node_capacity(endpoint):
         "data_path":"/srv", "data_disk": ({**data_disk, "total_human":fmt_bytes(data_disk["total"]), "used_human":fmt_bytes(data_disk["used"]), "free_human":fmt_bytes(data_disk["free"])} if data_disk else None), "data_disk_error":data_disk_error,
         "disk_total": data_disk["total"] if data_disk else None, "disk_used": data_disk["used"] if data_disk else None, "disk_free": data_disk["free"] if data_disk else None, "disk_percent": data_disk["percent"] if data_disk else None, "disk_total_human":fmt_bytes(data_disk["total"]) if data_disk else None, "disk_used_human":fmt_bytes(data_disk["used"]) if data_disk else None, "disk_free_human":fmt_bytes(data_disk["free"]) if data_disk else None, "disk_error":data_disk_error}
 
+CLUSTER_TTL = 10
+_cluster = {"at": None, "data": None}
+_cluster_lock = asyncio.Lock()
+
+async def _dashboard_stack(stack, endpoint):
+    endpoint_id = int(endpoint["Id"])
+    item = {"id": int(stack["Id"]), "name": stack.get("Name"), "status": stack.get("Status"), "endpoint_id": endpoint_id, "endpoint": endpoint.get("Name") or ("Endpoint " + str(endpoint_id)),
+            "domains": [], "size_bytes": 0, "size_human": "0 B", "containers": 0, "running": 0, "problems": []}
+    try:
+        detail = await build_detail(item["id"])
+        item["domains"] = [d.get("host") for d in detail.get("domains", []) if d.get("host")]
+        for c in detail["containers"]:
+            status = str(c.get("status") or "")
+            finished = c.get("state") == "exited" and "(0)" in status
+            item["containers"] += not finished; item["running"] += c.get("state") == "running"
+            if item["status"] != 2 and not finished and (c.get("state") != "running" or "unhealthy" in status):
+                item["problems"].append(str(c["name"]) + " · " + (status or str(c.get("state"))))
+    except Exception as exc:
+        item["error"] = str(getattr(exc, "detail", "") or exc) or type(exc).__name__
+        return item
+    try:
+        df = await docker_disk_usage(endpoint_id)
+        volume_names = {v.get("name") for v in detail.get("volumes", [])}; image_names = {str(c.get("image") or "") for c in detail["containers"]}
+        sizes = [(v.get("UsageData") or {}).get("Size") for v in df.get("Volumes") or [] if v.get("Name") in volume_names]
+        sizes += [i.get("Size") for i in df.get("Images") or [] if any(t in image_names for t in i.get("RepoTags") or [])]
+        item["size_bytes"] = sum(x for x in sizes if isinstance(x, int) and x > 0); item["size_human"] = fmt_bytes(item["size_bytes"])
+    except Exception:
+        item["size_human"] = None
+    return item
+
+async def _cluster_data():
+    endpoints = {int(e["Id"]): e for e in migration_endpoints(await get_endpoints())}
+    stacks = [s for s in await get_stacks() if int(s.get("EndpointId") or 0) in endpoints and not str(s.get("Name")).startswith("dsm-")]
+    async def capacity(endpoint):
+        try: return await node_capacity(endpoint)
+        except Exception as exc: return {"id": int(endpoint["Id"]), "name": endpoint.get("Name"), "error": str(exc) or type(exc).__name__}
+    nodes, items = await asyncio.gather(gather_limited(endpoints.values(), capacity), gather_limited(stacks, lambda s: _dashboard_stack(s, endpoints[int(s["EndpointId"])])))
+    for node in nodes:
+        node["stacks"] = sorted(({k: i[k] for k in ("id", "name", "status", "endpoint_id")} for i in items if i["endpoint_id"] == node["id"]), key=lambda s: str(s["name"]).lower())
+    healthy = [n for n in nodes if not n.get("error")]
+    recommended = min(healthy, key=lambda n: (-n["ram_available_estimate"], n["cpu_percent_containers"], len(n["stacks"]), n["id"]))["id"] if healthy else None
+    return {"nodes": nodes, "stacks": sorted(items, key=lambda s: str(s["name"]).lower()), "recommended_endpoint_id": recommended, "checked_at": utcnow()}
+
 @app.get("/api/cluster")
-async def cluster_dashboard(session=Depends(require_permission("dashboard_read"))):
-    endpoints = await get_endpoints(); nodes = migration_endpoints(endpoints)
-    async with client() as c:
-        stacks_r = await c.get("/api/stacks")
-        if stacks_r.status_code != 200: raise HTTPException(stacks_r.status_code, "Portainer stacks: " + stacks_r.text)
-        stacks = stacks_r.json()
-    result = []; dashboard_stacks = []
-    for endpoint in nodes:
-        endpoint_id = int(endpoint["Id"])
-        try: cap = await node_capacity(endpoint)
-        except Exception as exc: cap = {"id": endpoint_id, "name": endpoint.get("Name"), "error": str(exc)}
-        node_stacks = []
-        for stack in stacks:
-            if int(stack.get("EndpointId") or 0) != endpoint_id: continue
-            stack_id = int(stack.get("Id"))
-            item = {"id": stack_id, "name": stack.get("Name"), "status": stack.get("Status"), "endpoint_id": endpoint_id, "endpoint": endpoint.get("Name") or ("Endpoint " + str(endpoint_id)), "domains": [], "size_bytes": 0, "size_human": "0 B"}
-            try:
-                detail = await build_detail(stack_id)
-                item["domains"] = [d.get("host") for d in detail.get("domains", []) if d.get("host")]
-                volume_names = {v.get("name") for v in detail.get("volumes", []) if v.get("name")}
-                df_r = await docker_request(endpoint_id, "GET", "/system/df")
-                if df_r.status_code == 200:
-                    df = df_r.json()
-                    volume_size = 0
-                    for volume in df.get("Volumes") or []:
-                        if volume.get("Name") not in volume_names: continue
-                        size = (volume.get("UsageData") or {}).get("Size")
-                        if isinstance(size, int) and size > 0: volume_size += size
-                    image_names = {str(x.get("image") or "") for x in detail.get("containers", [])}
-                    image_size = 0
-                    for image in df.get("Images") or []:
-                        tags = image.get("RepoTags") or []
-                        if any(tag in image_names for tag in tags):
-                            image_size += int(image.get("Size") or 0)
-                    item["size_bytes"] = volume_size + image_size
-                    item["size_human"] = fmt_bytes(item["size_bytes"])
-            except Exception as exc:
-                item["size_error"] = str(exc)
-            node_stacks.append({"id": item["id"], "name": item["name"], "status": item["status"], "endpoint_id": endpoint_id})
-            dashboard_stacks.append(item)
-        cap["stacks"] = sorted(node_stacks, key=lambda s: str(s.get("name", "")).lower()); result.append(cap)
-    healthy = [n for n in result if not n.get("error")]; recommended = None
-    if healthy: recommended = sorted(healthy, key=lambda n: (-n["ram_available_estimate"], n["cpu_percent_containers"], len(n["stacks"]), n["id"]))[0]["id"]
-    dashboard_stacks.sort(key=lambda s: str(s.get("name") or "").lower())
-    return {"nodes": result, "stacks": dashboard_stacks, "recommended_endpoint_id": recommended}
+async def cluster_dashboard(refresh: int = 0, session=Depends(require_permission("dashboard_read"))):
+    # One measurement serves every open dashboard.
+    async with _cluster_lock:
+        now = asyncio.get_running_loop().time()
+        if refresh or _cluster["at"] is None or not 0 <= now - _cluster["at"] < CLUSTER_TTL:
+            data = await _cluster_data()
+            _cluster.update(at=asyncio.get_running_loop().time(), data=data)
+        return _cluster["data"]
 
 @app.get("/api/nodes/capacity")
 async def nodes_capacity(session=Depends(require_permission("dashboard_read"))):

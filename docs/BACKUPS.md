@@ -2,7 +2,7 @@
 
 DSM zálohuje stacky a vlastní nastavení nástrojem [restic](https://restic.net). Data jdou z NODE rovnou do úložiště, nepřes MGMT. Vše se šifruje už na NODE a nahrávají se jen změny.
 
-Nastavení najdeš v **Nastavení → Zálohy & údržba**.
+Nastavení najdeš v menu **Zálohy**.
 
 ## Šifrovací klíč
 

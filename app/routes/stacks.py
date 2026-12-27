@@ -71,6 +71,7 @@ def _refuse(check):
 async def deploy_list(session=Depends(_read)):
     nodes = await _nodes()
     return {"nodes": [{"id": i, "name": n} for i, n in nodes.items()],
+            "recent": [{k: v[k] for k in ("id", "stack_name", "created_at", "username", "kind", "status", "message")} for v in get_versions("kind!='current'", ())[:10]],
             "stacks": sorted(({"id": s["Id"], "name": s["Name"], "status": s.get("Status"), "endpoint": nodes[int(s["EndpointId"])], "endpoint_id": s["EndpointId"]}
                               for s in await get_stacks() if int(s["EndpointId"]) in nodes and not s["Name"].startswith("dsm-")), key=lambda s: s["name"])}
 

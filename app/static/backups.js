@@ -17,16 +17,15 @@ function rbItem(title,lines,buttons){
 }
 async function loadRemoteBackups(){
  clearTimeout(remoteBackupsTimer);
- if(!rbEl("rbDestinations"))return;
  try{remoteBackups=await getJson(RB);renderRemoteBackups()}
  catch(e){rbEl("rbDestinations").innerHTML='<div class="error item">'+esc(e.message)+"</div>"}
- if(remoteBackups&&remoteBackups.runs.some(r=>r.status==="running"||r.status==="queued"))remoteBackupsTimer=setTimeout(loadRemoteBackups,2500);
+ if(navView&&navView.page.id==="backups"&&remoteBackups&&remoteBackups.runs.some(r=>r.status==="running"||r.status==="queued"))remoteBackupsTimer=setTimeout(loadRemoteBackups,2500);
 }
 function renderRemoteBackups(){
  const d=remoteBackups,names=new Map(d.destinations.map(x=>[x.id,x.name])),nodes=new Map(d.endpoints.map(x=>[x.id,x.name]));
- let box=rbEl("rbDestinations");box.innerHTML=d.destinations.length?"":"<div class='muted'>Zatím žádné úložiště. Začni přidáním Synology nebo OneDrive.</div>";
+ let box=rbEl("rbDestinations");box.innerHTML=d.destinations.length?"":"<div class='muted'>Zatím žádné úložiště. Přidej Synology nebo OneDrive.</div>";
  d.destinations.forEach(x=>box.appendChild(rbItem(x.name,[x.type==="sftp"?"SFTP · "+x.user+"@"+x.host+":"+x.port+" · "+x.path:"OneDrive · "+x.path,"Test a výpis záloh přes "+(nodes.get(x.endpoint_id)||"?")],[
-  rbButton("Zálohy a obnova",()=>showRemoteSnapshots(x)),rbButton("Upravit",()=>openDestinationForm(x.type,x)),
+  rbButton("Zálohy a obnova",()=>{go("backups/restore");return showRemoteSnapshots(x)}),rbButton("Upravit",()=>openDestinationForm(x.type,x)),
   rbButton("Šifrovací klíč",async()=>showBackupKey(x.name,(await rbSend("POST",RB+"/destinations/"+x.id+"/password")).password)),
   rbButton("Odebrat",async()=>{if(!confirm("Odebrat "+x.name+" z DSM?\n\nZálohy v úložišti zůstanou, ale bez šifrovacího klíče je nepůjde obnovit. Máš klíč uložený?"))return;await rbSend("DELETE",RB+"/destinations/"+x.id);await loadRemoteBackups()})])));
  box=rbEl("rbPolicies");box.innerHTML=d.policies.length?"":"<div class='muted'>Zatím se nic nezálohuje.</div>";
@@ -34,8 +33,9 @@ function renderRemoteBackups(){
   const last=d.runs.find(r=>r.kind==="backup"&&r.stack_name===p.stack_name),plan=p.schedule==="manual"?"jen ručně":(p.schedule==="daily"?"denně":RB_DAYS[p.weekday])+" v "+p.time;
   const lines=[plan+" · "+p.destinations.map(i=>names.get(i)||"?").join(", ")+(p.stack_name==="@dsm"?"":p.mode==="live"?" · bez zastavení":" · s krátkým zastavením"),p.next_run_at?"Příští záloha "+rbDate(p.next_run_at):""];
   if(last)lines.push({css:last.status==="ok"?"certOk":last.status==="failed"?"certBad":"muted",text:"Poslední: "+rbDate(last.created_at)+" · "+rbStatus(last.status)});
-  box.appendChild(rbItem(rbStackLabel(p.stack_name),lines,[rbButton("Zálohovat teď",async()=>{await rbSend("POST",RB+"/policies/"+encodeURIComponent(p.stack_name)+"/run");await loadRemoteBackups()}),rbButton("Upravit",()=>openPolicyForm(p)),
+  box.appendChild(rbItem(rbStackLabel(p.stack_name),lines,[rbButton("Zálohovat teď",async()=>{await rbSend("POST",RB+"/policies/"+encodeURIComponent(p.stack_name)+"/run");go("backups/runs")}),rbButton("Upravit",()=>openPolicyForm(p)),
    rbButton("Zrušit plán",async()=>{if(!confirm("Přestat zálohovat "+rbStackLabel(p.stack_name)+"? Hotové zálohy zůstanou."))return;await rbSend("DELETE",RB+"/policies/"+encodeURIComponent(p.stack_name));await loadRemoteBackups()})]))});
+ box=rbEl("rbRestoreTargets");box.innerHTML=d.destinations.length?"<span class='muted'>Vyber úložiště:</span>":"<span class='muted'>Nejdřív přidej úložiště na záložce Úložiště.</span>";d.destinations.forEach(x=>box.appendChild(rbButton(x.name,()=>showRemoteSnapshots(x))));
  rbEl("rbAddPolicy").disabled=!d.destinations.length||["@dsm"].concat(d.stacks).every(s=>d.policies.some(p=>p.stack_name===s));
  box=rbEl("rbRuns");const open=new Set(Array.from(box.querySelectorAll("details[open]")).map(x=>x.dataset.id));box.innerHTML=d.runs.length?"":"<div class='muted'>Zatím nic neproběhlo.</div>";
  d.runs.slice(0,15).forEach(r=>{
@@ -92,11 +92,13 @@ function openPolicyForm(p){
   try{await rbSend("PUT",RB+"/policies/"+encodeURIComponent(stack.value),{destinations:Array.from(rbEl("rbTargets").querySelectorAll("input:checked")).map(c=>c.value),mode:rbEl("rbMode").value,schedule:rbEl("rbSchedule").value,weekday:rbEl("rbWeekday").value,time:rbEl("rbTime").value,keep:{daily:rbEl("rbDaily").value||0,weekly:rbEl("rbWeekly").value||0,monthly:rbEl("rbMonthly").value||0}});box.style.display="none";await loadRemoteBackups()}
   catch(e){rbEl("rbPolicyState").textContent=e.message}},""));box.appendChild(a);box.scrollIntoView({block:"nearest"});
 }
-async function showRemoteSnapshots(d){
- const box=rbEl("rbSnapshots");box.style.display="block";box.innerHTML="<strong>Zálohy · "+esc(d.name)+"</strong><div class='muted'>Načítám z úložiště…</div>";box.scrollIntoView({block:"nearest"});
- const close=document.createElement("div");close.className="actions";close.appendChild(rbButton("Zavřít",()=>{box.style.display="none"}));
- let rows;try{rows=(await getJson(RB+"/destinations/"+d.id+"/snapshots")).snapshots}catch(e){let m=e.message;try{m=JSON.parse(m).detail||m}catch(_){}box.lastChild.className="error";box.lastChild.textContent=m;box.appendChild(close);return}
- box.lastChild.textContent=rows.length?"":"V úložišti zatím nic není.";
+let shownSnapshots=0;
+async function showRemoteSnapshots(d,only){
+ const turn=++shownSnapshots,box=rbEl("rbSnapshots");box.innerHTML="<strong>"+esc(d.name)+(only?" · "+esc(only):"")+"</strong><div class='muted'>Načítám z úložiště, může to trvat i půl minuty…</div>";
+ const close=document.createElement("div");close.className="actions";if(only)close.appendChild(rbButton("Ukázat všechny stacky",()=>showRemoteSnapshots(d)));
+ let rows;try{rows=(await getJson(RB+"/destinations/"+d.id+"/snapshots")).snapshots}catch(e){if(turn!==shownSnapshots)return;let m=e.message;try{m=JSON.parse(m).detail||m}catch(_){}box.lastChild.className="error";box.lastChild.textContent=m;box.appendChild(close);return}
+ if(turn!==shownSnapshots)return;if(only)rows=rows.filter(s=>s.tag==="stack:"+only);
+ box.lastChild.textContent=rows.length?"":only?"Tenhle stack v úložišti zálohu nemá.":"V úložišti zatím nic není.";
  rows.forEach(s=>{
   const stack=s.tag.replace(/^stack:/,""),size=s.size==null?"":" · "+Math.max(1,Math.round(s.size/1048576)).toLocaleString("cs-CZ")+" MB",buttons=[];
   if(s.tag.startsWith("stack:")){
@@ -104,18 +106,17 @@ async function showRemoteSnapshots(d){
    buttons.push(target,rbButton("Obnovit",async()=>{
     const where=target.value?target.selectedOptions[0].textContent:"";
     if(!confirm(where?where+" ze zálohy "+rbDate(s.time)+"?\n\nStack se po obnově rovnou spustí. Pokud "+stack+" ještě běží jinde, poběží dvakrát. DNS a proxy se nezmění.":"Vrátit data stacku "+stack+" do stavu "+rbDate(s.time)+"?\n\nNovější data se přepíšou. Současný stav se předtím uloží jako lokální snapshot. Stack bude během výměny dat zastavený."))return;
-    await rbSend("POST",RB+"/restore",{destination:d.id,snapshot:s.id,stack_name:stack,target_id:target.value||null});box.style.display="none";await loadRemoteBackups()}));
+    await rbSend("POST",RB+"/restore",{destination:d.id,snapshot:s.id,stack_name:stack,target_id:target.value||null});go("backups/runs")}));
   }
   box.appendChild(rbItem(s.tag==="dsm"?"Nastavení DSM":stack,[rbDate(s.time)+size,s.tag==="dsm"?"Postup obnovy je v docs/BACKUPS.md":""],buttons))});
  box.appendChild(close);
 }
 async function loadBackups(){
- loadRemoteBackups();
  const box=rbEl("backups");if(!box)return;
  try{const d=await getJson("/api/backups");box.innerHTML=d.backups.length?"":"<div class='muted'>Zatím žádné snapshoty.</div>";
   const kinds={"local-volume-snapshot":"ruční","pre-migration-volume-snapshot":"před migrací","pre-restore-volume-snapshot":"před obnovou"};
   d.backups.forEach(b=>{const v=b.value||{},name=(v.stack||{}).name||v.id;box.appendChild(rbItem(name,[(kinds[v.type]||v.type)+" · "+rbDate(v.created_at)+" · "+(v.stack||{}).endpoint+" · "+(v.volumes||[]).length+" volumes"],[
-   rbButton("Obnovit",async()=>{if(!confirm("Vrátit data stacku "+name+" do stavu "+rbDate(v.created_at)+"?\n\nSoučasný stav se předtím uloží jako další snapshot."))return;await rbSend("POST","/api/backups/"+v.id+"/restore");await loadRemoteBackups()}),
+   rbButton("Obnovit",async()=>{if(!confirm("Vrátit data stacku "+name+" do stavu "+rbDate(v.created_at)+"?\n\nSoučasný stav se předtím uloží jako další snapshot."))return;await rbSend("POST","/api/backups/"+v.id+"/restore");go("backups/runs")}),
    rbButton("Smazat",async()=>{if(!confirm("Trvale smazat tento snapshot stacku "+name+"?"))return;await rbSend("DELETE","/api/backups/"+v.id);await loadBackups()})]))})
  }catch(e){box.innerHTML='<div class="error item">'+esc(e.message)+"</div>"}
 }

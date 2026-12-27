@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 import re
 import httpx
 import asyncio
@@ -66,9 +66,10 @@ def user_permissions(username):
         row = conn.execute("SELECT permissions FROM app_users WHERE username=? AND enabled=1", (username,)).fetchone()
     return set((row["permissions"] or "").split(",")) if row else set()
 
-def require_permission(permission):
+def require_permission(*permissions):
+    """Any one of the permissions is enough."""
     def dependency(session=Depends(current_session)):
-        if permission not in user_permissions(session.get("user", "")):
+        if not set(permissions) & user_permissions(session.get("user", "")):
             raise HTTPException(403, "Permission denied")
         return session
     return dependency
