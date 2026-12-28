@@ -1,0 +1,17 @@
+name: Vaultwarden
+description: Správce hesel pro rodinu i firmu, funguje s aplikacemi Bitwarden.
+category: Bezpečnost
+website: https://github.com/dani-garcia/vaultwarden
+version: 1.38.0
+service: vaultwarden
+port: 80
+domain: required
+check: /alive
+notes: Registrace je vypnutá. Na adrese /admin se přihlas hodnotou ADMIN_TOKEN (záložka Compose, proměnné) a pozvi uživatele. Pozvaný si pak účet založí na úvodní stránce se stejným e-mailem.
+fields:
+  - {name: ADMIN_TOKEN, label: Heslo do administrace, type: secret, length: 48}
+  - name: SIGNUPS_ALLOWED
+    label: Registrace nových uživatelů
+    type: select
+    default: "false"
+    options: {"false": Jen pozvaní, "true": Kdokoliv}

@@ -1,12 +1,12 @@
-import os, shutil, json, subprocess, ipaddress, threading, time, uuid
+import hmac, os, shutil, json, subprocess, ipaddress, threading, time, uuid
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-app = FastAPI(title="DockerStackMover Node Agent")
+app = FastAPI(title="DockerStackMover Node Agent", docs_url=None, redoc_url=None, openapi_url=None)
 TOKEN = os.getenv("AGENT_TOKEN", "")
 
 def auth(x_agent_token: str | None):
-    if not TOKEN or x_agent_token != TOKEN: raise HTTPException(401, "unauthorized")
+    if not TOKEN or not hmac.compare_digest((x_agent_token or "").encode(), TOKEN.encode()): raise HTTPException(401, "unauthorized")
 
 def usage(path):
     u=shutil.disk_usage(path); return {"path":path,"total":u.total,"used":u.used,"free":u.free}
@@ -84,8 +84,9 @@ def firewall_apply(policy: FirewallPolicy, x_agent_token: str | None = Header(de
     before=managed_snapshot(); timeout=max(30,min(int(policy.confirm_timeout or 90),300))
     src=", ".join(sources); pts=", ".join(str(x) for x in ports)
     rules=f"""table inet dockerstackmover {{
- chain input {{
-  type filter hook input priority -5; policy accept;
+ chain guard {{
+  type filter hook prerouting priority -150; policy accept;
+  fib daddr type != local accept
   ct state established,related accept
   iifname "lo" accept
   ip saddr {{ {src} }} tcp dport {{ {pts} }} accept

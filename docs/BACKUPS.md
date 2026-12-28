@@ -48,4 +48,4 @@ Stačí přístup k úložišti a šifrovací klíč. Nainstaluj DSM, zastav jeh
 restic -r sftp:uzivatel@nas:/zalohy/dsm restore latest --tag dsm --target ./obnova
 ~~~
 
-Soubor `obnova/backup/dsm/mover.db` nahraj do volume `dockerstackmover-data` jako `mover.db` a kontejner spusť. U OneDrive nastav `rclone config` a použij `-r rclone:onedrive:DockerStackMover`.
+Soubor `obnova/backup/dsm/mover.db` nahraj do volume `dockerstackmover-data` jako `mover.db`, vedle něj `obnova/backup/dsm/secret.key` (bez něj nejdou přečíst uložené tokeny) a kontejner spusť. U OneDrive nastav `rclone config` a použij `-r rclone:onedrive:DockerStackMover`.

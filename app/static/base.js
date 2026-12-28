@@ -13,7 +13,7 @@ document.addEventListener("DOMContentLoaded",()=>{bindEnterActions();loadAppVers
 async function login(){loadAppVersion();const error=document.getElementById("loginError");error.textContent="";try{const response=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:document.getElementById("loginUser").value,password:document.getElementById("loginPass").value})});const raw=await response.text();if(!response.ok)throw new Error(raw);document.getElementById("loginOverlay").style.display="none";if(!await restoreSession())throw new Error("Session restore failed");startNav()}catch(e){error.textContent="Přihlášení se nezdařilo."}}
 async function restoreSession(){try{const r=await fetch("/api/session",{cache:"no-store"});if(!r.ok)return false;const data=await r.json();csrfToken=data.csrf;currentUser=data.user||"";currentPermissions=data.permissions||[];applyLanguage(data.language||"cs");applyPermissions();document.getElementById("loginOverlay").style.display="none";return true}catch(_){return false}}
 let selectedStackId=null;let selectedDetail=null;
-function esc(value){const div=document.createElement("div");div.textContent=value==null?"":String(value);return div.innerHTML}
+function esc(value){const div=document.createElement("div");div.textContent=value==null?"":String(value);return div.innerHTML.replace(/"/g,"&quot;").replace(/'/g,"&#39;")}
 async function getJson(url){const response=await fetch(url,{cache:"no-store"});if(!response.ok){const raw=await response.text();let detail=raw;try{const d=JSON.parse(raw).detail;if(typeof d==="string")detail=d}catch(_){}throw new Error(detail||"HTTP "+response.status)}return response.json()}
 async function loadAppVersion(){try{const d=await getJson("/health");const el=document.getElementById("appVersion");if(el)el.textContent="v"+d.version}catch(_){}}
 function percent(part,total){if(!total)return 0;return Math.max(0,Math.min(100,part/total*100))}
@@ -174,7 +174,7 @@ async function backupSelectedStack(){
 }
 
 async function configureFirewall(endpointId){
- const sourceText=prompt("Povolené management IPv4 adresy (odděl čárkou):","78.24.11.49");if(!sourceText)return;
+ const sourceText=prompt("Povolené management IPv4 adresy (odděl čárkou):","10.200.0.1");if(!sourceText)return;
  const portText=prompt("Chráněné management TCP porty (odděl čárkou):","9001,9100");if(!portText)return;
  const sources=sourceText.split(",").map(x=>x.trim()).filter(Boolean),ports=portText.split(",").map(x=>Number(x.trim())).filter(x=>Number.isInteger(x)&&x>0&&x<65536);
  if(!sources.length||!ports.length){alert("Je nutná alespoň jedna IP a jeden platný port.");return}
@@ -446,4 +446,10 @@ async function enableDsmPublicAccess(){
  try{const r=await fetch("/api/system/public-access",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrfToken},body:JSON.stringify({hostname:host,backend_port:port})});const raw=await r.text();let d={};try{d=JSON.parse(raw)}catch(_){}
   if(!r.ok)throw new Error(d.detail||raw);state.textContent="✓ https://"+d.hostname+" → "+d.backend+" · DNS CNAME → "+d.target;await loadDsmPublicAccess()
  }catch(e){state.textContent="✕ "+String(e.message||e)}
+}
+
+async function loadSshHosts(){
+ const box=rbEl("sshHosts");let list;try{list=await getJson("/api/system/ssh-hosts")}catch(e){box.innerHTML="<div class='error'>"+esc(e.message)+"</div>";return}
+ box.innerHTML=list.length?"":"<div class='muted'>Zatím žádný server.</div>";
+ list.forEach(h=>box.appendChild(rbItem(h.host,[h.fingerprint,"Od "+rbDate(h.created_at)],[rbButton("Smazat otisk",async()=>{if(!confirm("Smazat otisk "+h.host+"? Udělej to jen, když jsi server přeinstaloval nebo vyměnil."))return;await rbSend("DELETE","/api/system/ssh-hosts?host="+encodeURIComponent(h.host));await loadSshHosts()})])));
 }

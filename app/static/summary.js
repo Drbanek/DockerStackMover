@@ -2,9 +2,9 @@
 async function loadSummary(force){
  const problems=[],part=async(allowed,action)=>{if(!allowed)return null;try{return await action()}catch(e){problems.push(e);return null}};
  loading(rbEl("summaryIssues"),"Zjišťuji stav…");loading(rbEl("summaryEvents"),"Načítám…");
- const [cluster,certs,backups,moves,deploy]=await Promise.all([
+ const [cluster,certs,backups,moves,deploy,exposed]=await Promise.all([
   part(true,()=>getJson("/api/cluster"+(force?"?refresh=1":""))),part(true,()=>getJson("/api/proxy/certs")),part(hasPerm("admin"),()=>getJson(RB)),
-  part(hasPerm("migrations"),()=>getJson("/api/migrations")),part(canDeploy(),()=>getJson(DP))]);
+  part(hasPerm("migrations"),()=>getJson("/api/migrations")),part(canDeploy(),()=>getJson(DP)),part(hasPerm("admin"),()=>getJson("/api/system/exposed-ports"))]);
  const issues=[],add=(level,text,detail,href)=>issues.push({level:level,text:text,detail:detail,href:href}),tiles=[];
  const names=new Map();
  if(cluster){
@@ -18,6 +18,7 @@ async function loadSummary(force){
    const ram=percent(n.ram_total-n.ram_available_estimate,n.ram_total);if(ram>=90)add("warn",n.name,"RAM je využitá na "+ram.toFixed(0)+" %","dashboard/servers")});
   tiles.push(["Servery",cluster.nodes.length-down+" / "+cluster.nodes.length,down?"neodpovídá: "+down:"všechny online",down?"bad":"ok","dashboard/servers"]);
  }
+ (exposed||[]).forEach(x=>add("bad",x.name,"Portainer Agent je dostupný z místní sítě ("+x.address+":9001). Oprav firewall podle docs/SECURITY.md","servers/status"));
  if(certs){
   certOverview=certs;const list=certs.certs||[],lvl=list.map(certLevel),bad=lvl.filter(x=>x==="bad").length,warn=lvl.filter(x=>x==="warn").length;
   list.forEach((c,i)=>{if(lvl[i]==="bad"||lvl[i]==="warn")add(lvl[i],c.host,"Certifikát: "+certShort(c).replace(/^[^\wÀ-ž]+/,""),"dashboard/certs")});

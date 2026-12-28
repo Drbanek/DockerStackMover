@@ -26,6 +26,10 @@
 <div id="dpState"></div><div class="panel" data-panel="stacks/list">
 <div class="card"><div class="header"><strong>Stacky na NODE</strong><div class="rbActions"><input id="stackFilter" type="search" placeholder="Hledat stack nebo doménu" oninput="renderStackList()"><button data-permission="stacks" onclick="go('stacks/new')">+ Nový stack</button></div></div><div class="body"><div id="stacks"></div></div></div>
 </div>
+<div class="panel" data-panel="stacks/catalog">
+<div id="catalogInstall" class="card"></div>
+<div id="catalogBrowse" class="card"><div class="header"><strong>Katalog aplikací</strong><div class="rbActions"><input id="catalogFilter" type="search" placeholder="Hledat aplikaci" aria-label="Hledat aplikaci" oninput="renderCatalog()"><select id="catalogCategory" aria-label="Kategorie" onchange="renderCatalog()"></select><button class="secondary" onclick="loadCatalog(true)">Obnovit</button></div></div><div class="body"><div id="catalogList"></div></div></div>
+</div>
 <div class="panel" data-panel="stacks/moves">
 <div class="card"><div class="header"><strong>Historie přesunů</strong></div><div class="body" id="history"></div></div>
 </div>
@@ -111,13 +115,14 @@
 </div>
 <div class="panel" data-panel="settings/access">
 <div class="card"><div class="header"><strong>Přístup k DSM · Management firewall</strong><span class="badge" id="mgmtAccessBadge">SECURITY</span></div><div class="body"><div class="muted" style="margin-bottom:12px">Omezuje veřejný přístup k administračnímu rozhraní DSM. Interní a WireGuard management komunikace zůstává povolena.</div><div class="formgrid settingsGrid"><label>Režim<select id="mgmtAccessMode" onchange="managementAccessModeChanged()"><option value="ip">Pouze IP / CIDR</option><option value="country">Pouze země</option><option value="ip_country">IP / CIDR + země</option><option value="any">Neomezený přístup</option></select></label><div class="mgmt-rule-add"><label>Nová IP / CIDR<input id="mgmtAccessNewRule" placeholder="např. 188.94.233.91/32"/></label><button class="secondary" onclick="addManagementAccessRule()" type="button">+ Přidat pravidlo</button></div><div class="mgmt-rule-list"><strong>Přístupová pravidla</strong><div id="mgmtAccessRules"></div></div><input id="mgmtAccessSources" type="hidden"/><input id="mgmtAccessCountries" type="hidden" value="CZ"/></div><div class="error" id="mgmtAccessWarning" style="display:none;margin-top:10px"></div><div class="actions"><button onclick="saveManagementAccess()">Uložit politiku</button></div><div class="muted" id="mgmtAccessState"></div></div></div><div class="card"><div class="header"><strong>Veřejný přístup k DSM</strong><span class="badge" id="dsmPublicBadge">HTTPS</span></div><div class="body"><div class="muted" style="margin-bottom:12px">Publikuje DSM přes MAIN PROXY a Traefik. Port 8082 se do internetu neotevírá přímo.</div><div class="formgrid settingsGrid"><label>Veřejná doména<input id="dsmPublicHostname" value="dsm.lukas.cloud"/></label><label>MGMT backend port<input id="dsmPublicPort" type="number" value="8082"/></label></div><div class="actions"><button onclick="enableDsmPublicAccess()">Zapnout / opravit HTTPS směrování</button></div><div class="muted" id="dsmPublicState"></div></div></div>
+<div class="card"><div class="header"><strong>Otisky serverů (SSH)</strong></div><div class="body"><div class="muted">DSM si při prvním připojení zapamatuje klíč serveru a jinému serveru na stejné adrese už heslo nepošle. Po přeinstalaci serveru jeho otisk smaž.</div><div id="sshHosts" class="rbHelp"></div></div></div>
 </div>
 <div class="panel" data-panel="settings/update">
 <div class="card"><div class="header"><strong>Aktualizace DockerStackMoveru</strong><button class="secondary" onclick="loadUpdateStatus()">Zkontrolovat</button></div><div class="body"><div class="muted" id="updateState">Načítám stav aktualizace…</div><div class="actions"><button id="updateButton" onclick="runSelfUpdate()">Aktualizovat na latest</button></div></div></div>
 </div>
 </section>
 </div>
-<script src="/static/i18n.js"></script><script src="/static/nav.js"></script><script src="/static/users.js"></script><script src="/static/base.js"></script><script src="/static/stacks.js"></script><script src="/static/backups.js"></script><script src="/static/deploy.js"></script><script src="/static/updates.js"></script><script src="/static/migrations.js"></script><script src="/static/dns.js"></script><script src="/static/summary.js"></script>
+<script src="/static/i18n.js"></script><script src="/static/nav.js"></script><script src="/static/users.js"></script><script src="/static/base.js"></script><script src="/static/stacks.js"></script><script src="/static/backups.js"></script><script src="/static/deploy.js"></script><script src="/static/updates.js"></script><script src="/static/catalog.js"></script><script src="/static/migrations.js"></script><script src="/static/dns.js"></script><script src="/static/summary.js"></script>
 <script>
 async function discoverBootstrapHosts(){
   const out=document.getElementById('bootDiscovery');

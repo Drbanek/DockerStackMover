@@ -1,7 +1,8 @@
 fastapi==0.142.2
 uvicorn==0.54.0
 httpx==0.28.1
-paramiko==4.0.0
-dnspython==2.8.0
+paramiko==5.0.0
+dnspython==2.9.2
 PyYAML==6.0.3
 tzdata==2026.6
+cryptography==51.0.1

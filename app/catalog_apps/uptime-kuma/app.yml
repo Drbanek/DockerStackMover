@@ -1,0 +1,9 @@
+name: Uptime Kuma
+description: Hlídá dostupnost webů a služeb a pošle upozornění, když něco nejede.
+category: Monitoring
+website: https://github.com/louislam/uptime-kuma
+version: 2.5.13
+service: uptime-kuma
+port: 3001
+check: /
+notes: Hned po instalaci otevři stránku a založ správcovský účet. Do té doby to může udělat kdokoliv, kdo adresu najde.

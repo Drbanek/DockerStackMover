@@ -1,0 +1,16 @@
+name: n8n
+description: Automatizace a propojení aplikací bez programování. Včetně databáze PostgreSQL.
+category: Automatizace
+website: https://n8n.io
+version: 3.7.6
+one_major_at_a_time: true
+service: n8n
+port: 5678
+domain: required
+check: /healthz
+notes: Hned po instalaci otevři stránku a založ účet vlastníka. Do té doby to může udělat kdokoliv, kdo adresu najde. Proměnnou ENCRYPTION_KEY nikdy neměň, jsou jí zašifrované uložené přihlašovací údaje.
+fields:
+  - {name: ENCRYPTION_KEY, label: Šifrovací klíč, type: secret, length: 48}
+  - {name: DB_PASSWORD, label: Heslo databáze, type: secret}
+  - {name: RUNNERS_TOKEN, label: Klíč pro spouštění kódu, type: secret}
+  - {name: TIMEZONE, label: Časové pásmo, type: text, default: Europe/Prague, pattern: "[A-Za-z_/+-]+"}

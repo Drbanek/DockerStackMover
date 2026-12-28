@@ -1,0 +1,14 @@
+services:
+  vaultwarden:
+    image: vaultwarden/server:${APP_VERSION}
+    restart: unless-stopped
+    environment:
+      DOMAIN: https://${APP_DOMAIN:?}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?}
+      SIGNUPS_ALLOWED: ${SIGNUPS_ALLOWED:-false}
+    volumes:
+      - data:/data
+    expose:
+      - "80"
+volumes:
+  data:

@@ -33,6 +33,8 @@ with db() as _conn:
     _conn.execute("""CREATE TABLE IF NOT EXISTS stack_updates (stack_name TEXT PRIMARY KEY, options_json TEXT NOT NULL,
         token_hash TEXT, check_json TEXT, updated_at TEXT NOT NULL)""")
     _conn.execute("CREATE TABLE IF NOT EXISTS github_repos (repo TEXT PRIMARY KEY COLLATE NOCASE, token TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    if "catalog" not in [r["name"] for r in _conn.execute("PRAGMA table_info(github_repos)")]:
+        _conn.execute("ALTER TABLE github_repos ADD COLUMN catalog INTEGER NOT NULL DEFAULT 0")
 
 
 # --- configuration ---------------------------------------------------------------
@@ -98,18 +100,24 @@ def app_api_url():
 def get_repos():
     """{repository: token}; an empty token means a public repository."""
     with db() as conn:
-        return {r["repo"]: r["token"] for r in conn.execute("SELECT repo, token FROM github_repos ORDER BY repo COLLATE NOCASE").fetchall()}
+        return {r["repo"]: unseal(r["token"]) for r in conn.execute("SELECT repo, token FROM github_repos ORDER BY repo COLLATE NOCASE").fetchall()}
 
 
-def save_repo(repo, token):
+def get_catalog_repos():
     with db() as conn:
-        conn.execute("""INSERT INTO github_repos(repo,token,updated_at) VALUES(?,?,?)
-            ON CONFLICT(repo) DO UPDATE SET token=excluded.token, updated_at=excluded.updated_at""", (repo, token, utcnow()))
+        return [r["repo"] for r in conn.execute("SELECT repo FROM github_repos WHERE catalog=1 ORDER BY repo COLLATE NOCASE").fetchall()]
+
+
+def save_repo(repo, token, catalog=False):
+    with db() as conn:
+        conn.execute("""INSERT INTO github_repos(repo,token,updated_at,catalog) VALUES(?,?,?,?)
+            ON CONFLICT(repo) DO UPDATE SET token=excluded.token, updated_at=excluded.updated_at, catalog=excluded.catalog""", (repo, seal(token), utcnow(), int(catalog)))
 
 
 def delete_repo(repo):
     with db() as conn:
         conn.execute("DELETE FROM github_repos WHERE repo=?", (repo,))
+        conn.execute("DELETE FROM catalog_cache WHERE repo=?", (repo,))
 
 
 def github_token(name, repo):
@@ -172,6 +180,32 @@ async def github(options, path, params=None, raw=False, missing=None, token=None
     if r.status_code != 200:
         raise RuntimeError("GitHub vrátil chybu " + str(r.status_code))
     return r.text if raw else r.json()
+
+
+async def github_archive(repo, limit):
+    """The default branch as tar.gz, in one request instead of one per file."""
+    token = {k.lower(): v for k, v in get_repos().items()}.get(repo.lower(), "")
+    headers = {"User-Agent": "DockerStackMover/" + APP_VERSION, **({"Authorization": "Bearer " + token} if token else {})}
+    data = b""
+    try:
+        # httpx does not send the token on to the other host the archive is redirected to.
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c, c.stream("GET", GITHUB + "/repos/" + repo + "/tarball", headers=headers) as r:
+            if r.status_code != 200:
+                raise RuntimeError("GitHub vrátil chybu " + str(r.status_code) + (", zkontroluj token repozitáře" if r.status_code in (401, 403, 404) else ""))
+            async for chunk in r.aiter_bytes():
+                data += chunk
+                if len(data) > limit:
+                    raise RuntimeError("Repozitář je pro katalog příliš velký")
+    except httpx.HTTPError:
+        raise RuntimeError("GitHub neodpověděl, zkus to za chvíli")
+    return data
+
+
+async def _latest_in_catalog(options, current):
+    from .catalog import find_app, next_version
+    template = await find_app(options["catalog"], options["template"])
+    target = next_version(template, current)
+    return target and {"target": target, "label": target, "published_at": None, "notes": []}
 
 
 def _version(text):
@@ -255,7 +289,7 @@ async def check_update(stack, config, channel=None, force=False):
             return last
     result = {"checked_at": utcnow(), "channel": channel, "current": current, "available": None, "customised": False, "error": None}
     try:
-        result["available"] = await (_latest_commit if channel == "dev" else _latest_release)(options, current)
+        result["available"] = await {"dev": _latest_commit, "release": _latest_release, "catalog": _latest_in_catalog}[channel](options, current)
         if options["path"] and (RELEASE.fullmatch(current) or COMMIT.fullmatch(current)):
             original = await github(options, "/contents/" + options["path"], {"ref": _ref(current)}, raw=True, missing="")
             if original:

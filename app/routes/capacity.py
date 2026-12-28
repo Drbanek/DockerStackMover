@@ -141,7 +141,13 @@ async def firewall_apply(endpoint_id:int,request:Request,session=Depends(require
     # Verify through the same central path that will manage this node. If the
     # agent cannot be reached after applying the rules, do not confirm it.
     await asyncio.sleep(1)
-    verify=await agent_firewall(endpoint_id)
+    await agent_firewall(endpoint_id)
+    try:
+        # The rules cover Portainer Agent as well; without it the server would be out of reach.
+        await docker_get(endpoint_id, "/info")
+    except Exception as exc:
+        await agent_firewall(endpoint_id,"POST",suffix="/rollback/"+txid)
+        raise HTTPException(409, "S těmito adresami by Portainer server neviděl, pravidla jsem vrátil. Přidej adresu Portaineru, obvykle 10.200.0.1. "+str(getattr(exc,"detail","") or exc)[:200])
     result["verified_after_apply"]=True
     return result
 
@@ -433,6 +439,11 @@ async def prepare_node_stream(endpoint_id: int, session=Depends(require_csrf)):
                     await asyncio.sleep(1)
                     # Critical safety check: this request itself traverses CONTROL 10.200.0.1 -> :9100.
                     verify=await agent_firewall(endpoint_id)
+                    try:
+                        await docker_get(endpoint_id, "/info")
+                    except Exception:
+                        await agent_firewall(endpoint_id,"POST",suffix="/rollback/"+str(txid))
+                        raise RuntimeError("S novým firewallem Portainer server nevidí, pravidla jsem vrátil. Nastav povolené adresy ručně.")
                     if not verify.get("managed"):
                         raise RuntimeError("Firewall pravidla byla aplikována, ale agent je nehlásí jako spravovaná.")
                     if txid:

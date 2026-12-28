@@ -1,10 +1,12 @@
 """Backup and restore runs: one queue, persisted undo context, daily/weekly schedule."""
 from datetime import timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import yaml
 
 from .core import *
+from .crypto import key_path
 from .backup_tool import (run_tool, run_restic, get_destination, read_manifest, last_message, BACKUP, RESTORE, FORGET_FAILED)
 from .recovery import (ensure_stack_running, delete_volume_retry, remove_copy_helpers, clean_target, project_containers, wait_for_docker)
 
@@ -202,6 +204,8 @@ async def _backup(run):
         active_backups.add(0); run["claimed"] = 0
         manifest = {"version": 1, "stack": DSM_TARGET, "created_at": utcnow(), "app_version": APP_VERSION}
         files["backup/dsm/mover.db"] = _dsm_database()
+        if os.path.exists(key_path()):  # without the key the stored tokens could not be read after a restore
+            files["backup/dsm/secret.key"] = Path(key_path()).read_bytes()
     else:
         endpoint_id, manifest, mounts = await _prepare_stack(run)
     files["backup/meta/manifest.json"] = json.dumps(manifest, ensure_ascii=False)

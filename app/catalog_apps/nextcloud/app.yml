@@ -1,0 +1,16 @@
+name: Nextcloud
+description: Soubory, kalendář a kontakty na vlastním serveru. Včetně MariaDB, Redis a pravidelných úloh.
+category: Soubory a spolupráce
+website: https://nextcloud.com
+version: 35.0.4
+one_major_at_a_time: true
+service: nextcloud
+port: 80
+domain: required
+check: /status.php
+check_text: '"installed":true'
+notes: První spuštění trvá i několik minut. Přihlásíš se zvoleným jménem a heslem, které najdeš v záložce Compose mezi proměnnými (ADMIN_PASSWORD).
+fields:
+  - {name: ADMIN_USER, label: Jméno správce, type: text, default: spravce, pattern: "[A-Za-z0-9_.@-]+"}
+  - {name: ADMIN_PASSWORD, label: Heslo správce, type: secret}
+  - {name: DB_PASSWORD, label: Heslo databáze, type: secret}

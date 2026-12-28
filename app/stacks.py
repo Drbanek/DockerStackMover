@@ -168,6 +168,8 @@ async def check_stack(name, endpoint_id, compose, env, stack=None):
             used.append((ip, first, last, protocol))
             if ip not in private:
                 warnings.append(label + "port " + text + " bude otevřený na všech rozhraních NODE. Pro web použij doménu v DSM, ta port neotevírá.")
+        if service.get("privileged"):
+            warnings.append(label + "privilegovaný kontejner má plný přístup k celému NODE")
         for mount in service.get("volumes") or []:
             source = mount.get("source") if isinstance(mount, dict) and mount.get("type") == "bind" else str(mount).split(":")[0] if isinstance(mount, str) and ":" in mount else ""
             if source and str(source)[0] in "/.~":
@@ -205,7 +207,7 @@ def _restore_route_ports(name, endpoint_id, compose, services, errors):
 def add_version(name, endpoint_id, compose, env, username, kind, status="deploying", message=""):
     with db() as conn:
         version_id = conn.execute("INSERT INTO stack_versions(stack_name,endpoint_id,compose,env_json,created_at,username,kind,status,message) VALUES(?,?,?,?,?,?,?,?,?)",
-                                  (name, int(endpoint_id), compose, json.dumps(env or []), utcnow(), username, kind, status, message)).lastrowid
+                                  (name, int(endpoint_id), compose, seal(json.dumps(env or [])), utcnow(), username, kind, status, message)).lastrowid
         conn.execute("DELETE FROM stack_versions WHERE stack_name=? AND id NOT IN (SELECT id FROM stack_versions WHERE stack_name=? ORDER BY id DESC LIMIT ?)",
                      (name, name, KEEP_VERSIONS))
     return version_id
@@ -219,7 +221,7 @@ def set_version(version_id, status, message=""):
 def get_versions(where, args):
     with db() as conn:
         rows = conn.execute("SELECT * FROM stack_versions WHERE " + where + " ORDER BY id DESC", args).fetchall()
-    return [{**dict(r), "env": json.loads(r["env_json"])} for r in rows]
+    return [{**dict(r), "env": json.loads(unseal(r["env_json"]) or "[]")} for r in rows]
 
 
 def remember_current(stack, previous, username):
@@ -257,13 +259,13 @@ async def container_problems(endpoint_id, name, timeout=90):
         await asyncio.sleep(3)
 
 
-async def _finish(version_id, endpoint_id, name):
+async def _finish(version_id, endpoint_id, name, final=True):
     # One more look after a moment catches containers that start and crash right away.
     await asyncio.sleep(5)
     problems = await container_problems(endpoint_id, name)
     if problems:
         set_version(version_id, "warning", "Nasazeno, ale neběží správně: " + ", ".join(problems) + ". Podívej se do logů.")
-    else:
+    elif final:
         set_version(version_id, "ok", "Nasazeno, kontejnery běží")
     return not problems
 
@@ -273,7 +275,8 @@ async def _volumes(endpoint_id, name):
     return {v["Name"] for v in rows if (v.get("Labels") or {}).get("com.docker.compose.project") == name}
 
 
-async def run_create(version_id, name, endpoint_id, compose, env):
+async def run_create(version_id, name, endpoint_id, compose, env, final=True):
+    """With final=False a success stays "deploying", because the caller still has work to do."""
     from .recovery import clean_target
     before = await _volumes(endpoint_id, name)
     ctx = {"target_id": endpoint_id, "stack_name": name, "target_create_started": True, "target_stack_id": None}
@@ -288,7 +291,7 @@ async def run_create(version_id, name, endpoint_id, compose, env):
             message += " · Úklid se nepodařil: " + _error(cleanup)
         set_version(version_id, "failed", message)
         return
-    await _finish(version_id, endpoint_id, name)
+    await _finish(version_id, endpoint_id, name, final)
 
 
 async def run_update(version_id, stack, compose, env, previous, pull, healthy_within=0):
