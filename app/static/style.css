@@ -267,7 +267,7 @@ input:focus,select:focus{outline:2px solid #2563eb55;outline-offset:1px;border-c
 .subnav a:hover{color:#f8fafc}.subnav a.active{background:#1e3a8a;border-color:#2563eb;color:#fff}
 a:focus-visible,button:focus-visible{outline:2px solid #60a5fa;outline-offset:2px}
 .page,.panel{display:none}.page.active,.panel.active{display:block}
-.header .rbActions input[type=search]{width:260px;padding:9px 12px}
+.header .rbActions input[type=search]{width:260px;padding:9px 12px}.header .rbActions select{width:auto;margin:0}.card:empty{display:none}
 
 /* Overview */
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin-bottom:20px}

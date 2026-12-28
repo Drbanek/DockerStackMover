@@ -3,7 +3,7 @@ name: Katalog aplikací
 # Každou aplikaci opravdu spustí a počká, až odpoví. Jednou týdně i beze změny.
 on:
   push:
-    paths: ['app/catalog_apps/**', 'app/catalog.py', 'scripts/test_catalog.py', '.github/workflows/catalog.yml']
+    paths: ['app/catalog_apps/**', 'app/catalog.py', 'scripts/try_catalog.py', '.github/workflows/catalog.yml']
   schedule:
     - cron: '23 3 * * 1'
   workflow_dispatch:
@@ -21,4 +21,4 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install -q -r requirements.txt
-      - run: python scripts/test_catalog.py
+      - run: python scripts/try_catalog.py

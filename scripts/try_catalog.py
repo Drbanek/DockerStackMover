@@ -1,6 +1,6 @@
 """Install every application of the catalog with Docker Compose and wait until it answers.
 
-Usage: python scripts/test_catalog.py [application ...]
+Usage: python scripts/try_catalog.py [application ...]
 """
 import json
 import os
@@ -35,7 +35,7 @@ def answer(path):
         return 0, str(e)
 
 
-def test(app):
+def try_app(app):
     with tempfile.TemporaryDirectory() as folder:
         def write(name, text):
             with open(os.path.join(folder, name), "w") as f:
@@ -74,5 +74,5 @@ def test(app):
 
 if __name__ == "__main__":
     wanted = sys.argv[1:]
-    failed = [a["id"] for a in builtin_apps() if (not wanted or a["id"] in wanted) and not test(a)]
+    failed = [a["id"] for a in builtin_apps() if (not wanted or a["id"] in wanted) and not try_app(a)]
     sys.exit("Neprošlo: " + ", ".join(failed) if failed else 0)
