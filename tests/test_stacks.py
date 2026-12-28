@@ -24,10 +24,13 @@ def api(world, monkeypatch):
         async def job():
             try:
                 await work
+            except Exception as exc:
+                stacks.set_version(version_id, "failed", str(exc))
             finally:
                 core.active_backups.discard(claim)
         client.jobs.append(job())
     monkeypatch.setattr(routes, "start_job", start_job)
+    client.start_job = start_job
     return client
 
 

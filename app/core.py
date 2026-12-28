@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 import re
 import httpx
 import asyncio
@@ -23,8 +23,10 @@ async def lifespan(_app):
     recover_interrupted_migrations()
     mark_interrupted_deployments()
     worker = start_worker()
+    from .updates import watch_updates
+    watcher = asyncio.create_task(watch_updates())
     yield
-    worker.cancel()
+    worker.cancel(); watcher.cancel()
 
 app = FastAPI(title="DC1 Mover", lifespan=lifespan)
 

@@ -312,6 +312,50 @@ async def _restore_in_place(run):
     step(run, "Spuštění", "ok", "Běží %d z %d kontejnerů" % (sum(c.get("State") == "running" for c in containers), len(containers)))
 
 
+async def _snapshot(run):
+    """Local copy of the volumes; the worker machinery starts the stack again whatever happens."""
+    stack = await _find_stack(run["stack_name"]); endpoint_id = stack["EndpointId"]
+    await _claim(run, stack)
+    ctx = run["context"]; detail = await build_detail(stack["Id"]); names = [v["name"] for v in detail["volumes"]]
+    if not names:
+        return
+    used, free = await _measure(run, endpoint_id, names)
+    _need_space(used, free)
+    step(run, "Lokální snapshot", "running", "Stack je krátce zastavený · " + str(used) + " MB")
+    await _stop(run, stack)
+    ctx["safety"] = {}
+    for name in names:
+        ctx["safety"][name] = "dsm-backup-" + run["id"] + "-" + name
+        await _copy_to(run, endpoint_id, name, ctx["safety"][name], None)
+    setting_set("backup:" + run["id"], json.dumps({"id": run["id"], "created_at": utcnow(), "stack": detail["stack"], "type": run["params"]["type"],
+                "volumes": [{"source": k, "backup": v} for k, v in ctx["safety"].items()], "domains": detail["domains"], "stack_file": await get_stack_file(stack["Id"])}))
+    ctx["safety_done"] = True
+    await _start(run)
+    step(run, "Lokální snapshot", "ok", str(used) + " MB · " + run["id"])
+
+
+async def local_snapshot(stack_name, kind="pre-update-volume-snapshot"):
+    """Run outside the queue, so that an update does not wait for a long upload."""
+    run = {"id": uuid.uuid4().hex[:12], "kind": "snapshot", "stack_name": stack_name, "status": "running", "params": {"type": kind},
+           "steps": [], "context": {}, "error": None, "created_at": utcnow()}
+    await execute(run)
+    return run
+
+
+async def prune_update_snapshots(stack_name, keep=2):
+    with db() as conn:
+        rows = [json.loads(r["value"]) for r in conn.execute("SELECT value FROM app_settings WHERE key LIKE 'backup:%'").fetchall()]
+    rows = sorted((m for m in rows if m.get("type") == "pre-update-volume-snapshot" and m["stack"]["name"] == stack_name), key=lambda m: m["created_at"], reverse=True)
+    for manifest in rows[keep:]:
+        try:
+            for volume in manifest["volumes"]:
+                await delete_volume_retry(int(manifest["stack"]["endpoint_id"]), volume["backup"])
+            with db() as conn:
+                conn.execute("DELETE FROM app_settings WHERE key=?", ("backup:" + manifest["id"],))
+        except Exception:
+            pass  # e.g. the snapshot lies on a NODE that is offline; the next update tries again
+
+
 async def _restore_new(run):
     """Recreate the whole stack, for example after its NODE was lost."""
     params = run["params"]; target_id = int(params["target_id"])
@@ -388,6 +432,8 @@ async def execute(run):
     try:
         if run["kind"] == "backup":
             await _backup(run)
+        elif run["kind"] == "snapshot":
+            await _snapshot(run)
         elif run["params"].get("target_id"):
             await _restore_new(run)
         else:

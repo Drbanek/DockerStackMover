@@ -34,6 +34,7 @@ const STACK_TABS=[
  {id:"overview",label:["Kontejnery a logy","Containers and logs"],seconds:10},
  {id:"compose",label:["Compose","Compose"],can:()=>canDeploy(),seconds:0},
  {id:"domains",label:["Domény","Domains"],seconds:0},
+ {id:"updates",label:["Aktualizace","Updates"],can:()=>canDeploy(),seconds:0},
  {id:"backup",label:["Zálohy","Backups"],can:()=>hasPerm("admin")||hasPerm("migrations"),seconds:0},
  {id:"move",label:["Přesun","Move"],can:()=>hasPerm("migrations"),seconds:0},
  {id:"history",label:["Historie","History"],can:()=>canDeploy(),seconds:0}

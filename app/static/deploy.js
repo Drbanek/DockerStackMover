@@ -1,6 +1,6 @@
 /* Stacks: deploy, edit, redeploy, start/stop, logs, history. Uses the helpers from backups.js. */
 let deployData=null,deployOpen=null,deployLogTimer=null;
-const DP="/api/deploy",dpKinds={create:"nový stack",update:"úprava",current:"stav před úpravou"};
+const DP="/api/deploy",dpKinds={create:"nový stack",update:"úprava",current:"stav před úpravou",app:"aktualizace aplikace",key:"klíč pro aktualizace"};
 const dpStatus=s=>({1:["running","Běží"],2:["stopped","Zastavený"],3:["running","Nasazuje se"],4:["stopped","Chyba nasazení"]})[s]||["stopped","Neznámý"];
 const dpBadge=s=>"<span class='badge "+dpStatus(s)[0]+"'>"+dpStatus(s)[1]+"</span>";
 async function dpGet(url){try{return await getJson(url)}catch(e){let m=e.message;try{m=JSON.parse(m).detail||m}catch(_){}throw new Error(m)}}
@@ -13,7 +13,7 @@ async function loadStackPage(id,tab,silent){
  const fresh=selectedStackId!==id;
  if(fresh){
   selectedStackId=id;selectedDetail=null;deployOpen=null;clearTimeout(certPollTimer);
-  rbEl("stackTitle").textContent="Načítám…";["stackMeta","stackActions","containers","volumes","domains","stackBackup","preflight","advisorBox","dpVersions","dpEditor","stackDomainState"].forEach(x=>{rbEl(x).innerHTML=""});rbEl("dpLogs").style.display="none";rbEl("dpDelete").style.display="none";
+  rbEl("stackTitle").textContent="Načítám…";["stackMeta","stackActions","containers","volumes","domains","stackBackup","stackUpdates","preflight","advisorBox","dpVersions","dpEditor","stackDomainState"].forEach(x=>{rbEl(x).innerHTML=""});rbEl("dpLogs").style.display="none";rbEl("dpDelete").style.display="none";
  }
  let detail,deploy;
  try{[detail,deploy]=await Promise.all([dpGet("/api/stacks/"+id+"/detail"),canDeploy()?dpGet(DP+"/stacks/"+id):null])}
@@ -25,6 +25,7 @@ async function loadStackPage(id,tab,silent){
  if(!entering)return;
  if(tab==="compose"&&!(rbEl("dpEditor").dataset.stack===String(id)&&rbEl("dpEditor").dataset.dirty&&rbEl("dpEditor").childElementCount))openDeployEditor(deploy);
  if(tab==="domains"){renderDomains(detail);loadProxyCandidates()}
+ if(tab==="updates")loadStackUpdates(id);
  if(tab==="backup")renderStackBackup(detail.stack.name);
  if(tab==="move")openMove();
  if(tab==="history")renderVersions(deploy);
@@ -83,10 +84,11 @@ async function deploySend(method,url,body,name){
  const show=(css,text)=>{box.innerHTML="<div class='item "+css+"'></div>";box.firstChild.textContent=text};
  show("muted","◌ "+name+": nasazuji, stahování image může trvat několik minut…");window.scrollTo(0,0);
  let j={status:"deploying"};
- while(j.status==="deploying"){await new Promise(r=>setTimeout(r,2000));try{j=await dpGet(DP+"/jobs/"+job)}catch(e){show("muted","◌ "+name+": čekám na odpověď DSM…")}}
+ while(j.status==="deploying"){await new Promise(r=>setTimeout(r,2000));try{j=await dpGet(DP+"/jobs/"+job);if(j.status==="deploying"&&j.message)show("muted","◌ "+name+": "+j.message+"…")}catch(e){show("muted","◌ "+name+": čekám na odpověď DSM…")}}
  show({ok:"certOk",warning:"certWarn",failed:"certBad"}[j.status],({ok:"✓ ",warning:"! ",failed:"✕ "})[j.status]+name+": "+j.message);
  deployData=await dpGet(DP);const s=deployData.stacks.find(x=>x.name===name);
  // A failed attempt keeps the editor open, so nothing typed is lost.
+ if(navView.key==="stack/updates"&&s&&navView.stack===s.id){await loadStackPage(s.id,"updates");return}
  if(j.status==="failed"){if(s&&navView.stack===s.id&&rbEl("dpEditor").childElementCount){const now=await dpGet(DP+"/stacks/"+s.id);rbEl("dpEditor").dataset.base=now.base}return}
  rbEl("dpEditor").innerHTML="";rbEl("dpNew").innerHTML="";if(s&&(navView.stack===s.id||navView.key==="stacks/new")){if(navView.stack===s.id&&navView.tab.id==="overview")await loadStackPage(s.id,"overview",true);else go("stacks/"+s.id)}
 }

@@ -41,6 +41,9 @@
 <div class="panel" data-panel="stack/domains">
 <div class="card"><div class="header"><strong>Domény a směrování</strong><div class="rbActions"><button class="secondary" data-permission="migrations" onclick="syncStackProxy(selectedStackId)">Synchronizovat Traefik</button></div></div><div class="body"><div class="muted rbHelp">Jeden stack může mít více domén a každá může vést na jinou službu a port. DNS, proxy i certifikát zařídí DSM.</div><div id="domains"></div><div class="formrow" style="margin-top:10px"><label style="flex:2">Doména<input id="stackDomainHost" placeholder="např. portal.lukas.cloud"/></label><label style="flex:2">Služba / port<select id="stackDomainTarget"></select></label><button data-permission="migrations" onclick="saveStackDomain()">+ Přidat směrování</button></div><div class="muted" id="stackDomainState"></div></div></div>
 </div>
+<div class="panel" data-panel="stack/updates">
+<div class="card"><div class="header"><strong>Aktualizace aplikace</strong></div><div class="body"><div id="stackUpdates"></div></div></div>
+</div>
 <div class="panel" data-panel="stack/backup">
 <div class="card"><div class="header"><strong>Zálohování</strong><div class="rbActions"></div></div><div class="body"><div id="stackBackup"></div></div></div>
 </div>
@@ -100,7 +103,7 @@
 </section>
 <section class="page" data-page="settings">
 <div class="panel" data-panel="settings/integrations">
-<div class="card"><div class="header"><strong>Portainer a DNS provider</strong></div><div class="body"><div class="formgrid settingsGrid"><label>Portainer URL<input id="cfgPortainerUrl"/></label><label class="languageField"><span data-i18n="language">Jazyk</span><select id="cfgLanguage"><option value="cs">Čeština</option><option value="en">English</option></select></label><label>Nový Portainer token<input id="cfgPortainerToken" placeholder="ponech prázdné = beze změny" type="password"/></label><label>Váš Hosting API URL<input id="cfgVasUrl"/></label><label>Nový Váš Hosting API key<input id="cfgVasKey" placeholder="ponech prázdné = beze změny" type="password"/></label></div><div class="muted" id="cfgState"></div><div class="actions"><button onclick="saveAppSettings()">Uložit konfiguraci</button></div></div></div>
+<div class="card"><div class="header"><strong>Portainer, DNS a GitHub</strong></div><div class="body"><div class="formgrid settingsGrid"><label>Portainer URL<input id="cfgPortainerUrl"/></label><label class="languageField"><span data-i18n="language">Jazyk</span><select id="cfgLanguage"><option value="cs">Čeština</option><option value="en">English</option></select></label><label>Nový Portainer token<input id="cfgPortainerToken" placeholder="ponech prázdné = beze změny" type="password"/></label><label>Váš Hosting API URL<input id="cfgVasUrl"/></label><label>Nový Váš Hosting API key<input id="cfgVasKey" placeholder="ponech prázdné = beze změny" type="password"/></label></div><div class="formgrid settingsGrid rbHelp"><label>Nový token GitHubu (jen pro čtení, pro aktualizace aplikací)<input id="cfgGithubToken" type="password" autocomplete="new-password" placeholder="ponech prázdné = beze změny"></label><label>Adresa DSM pro aplikace na NODE<input id="cfgAppUrl" placeholder="prázdné = zjistit samo"></label></div><div class="muted" id="cfgState"></div><div class="actions"><button onclick="saveAppSettings()">Uložit konfiguraci</button></div></div></div>
 </div>
 <div class="panel" data-panel="settings/users">
 <div class="card"><div class="header"><strong data-i18n="users">Uživatelé a oprávnění</strong><button data-i18n="newUser" onclick="newUserForm()">+ Nový uživatel</button></div><div class="body"><div class="item" id="userEditor" style="display:none"><div class="formgrid"><label><span data-i18n="user">Uživatel</span><input id="userName"/></label><label><span data-i18n="password">Heslo</span><input id="userPassword" placeholder="min. 10" type="password"/></label></div><div id="permissionEditor"></div><div class="actions"><button class="secondary" data-i18n="cancel" onclick="closeUserForm()">Zrušit</button><button data-i18n="save" onclick="saveUser()">Uložit</button></div></div><div id="usersList"></div></div></div><div class="card"><div class="header"><strong>Změna hesla</strong></div><div class="body"><div class="formgrid"><label>Současné heslo<input id="pwdCurrent" type="password"/></label><label>Nové heslo<input id="pwdNew" type="password"/></label></div><div class="actions"><button onclick="changePassword()">Změnit heslo</button></div></div></div>
@@ -113,7 +116,7 @@
 </div>
 </section>
 </div>
-<script src="/static/i18n.js"></script><script src="/static/nav.js"></script><script src="/static/users.js"></script><script src="/static/base.js"></script><script src="/static/stacks.js"></script><script src="/static/backups.js"></script><script src="/static/deploy.js"></script><script src="/static/migrations.js"></script><script src="/static/dns.js"></script><script src="/static/summary.js"></script>
+<script src="/static/i18n.js"></script><script src="/static/nav.js"></script><script src="/static/users.js"></script><script src="/static/base.js"></script><script src="/static/stacks.js"></script><script src="/static/backups.js"></script><script src="/static/deploy.js"></script><script src="/static/updates.js"></script><script src="/static/migrations.js"></script><script src="/static/dns.js"></script><script src="/static/summary.js"></script>
 <script>
 async function discoverBootstrapHosts(){
   const out=document.getElementById('bootDiscovery');

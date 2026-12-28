@@ -40,7 +40,7 @@ function renderRemoteBackups(){
  box=rbEl("rbRuns");const open=new Set(Array.from(box.querySelectorAll("details[open]")).map(x=>x.dataset.id));box.innerHTML=d.runs.length?"":"<div class='muted'>Zatím nic neproběhlo.</div>";
  d.runs.slice(0,15).forEach(r=>{
   const x=document.createElement("details");x.className="item";x.dataset.id=r.id;x.open=open.has(r.id)||r.status==="running";
-  x.innerHTML="<summary><strong>"+(r.kind==="backup"?"Záloha":"Obnova")+" · "+esc(rbStackLabel(r.stack_name))+"</strong> <span class='"+(r.status==="ok"?"certOk":r.status==="failed"?"certBad":"muted")+"'>"+rbStatus(r.status)+"</span> <span class='muted'>"+rbDate(r.created_at)+"</span></summary>"+
+  x.innerHTML="<summary><strong>"+(({backup:"Záloha",restore:"Obnova",snapshot:"Snapshot"})[r.kind]||r.kind)+" · "+esc(rbStackLabel(r.stack_name))+"</strong> <span class='"+(r.status==="ok"?"certOk":r.status==="failed"?"certBad":"muted")+"'>"+rbStatus(r.status)+"</span> <span class='muted'>"+rbDate(r.created_at)+"</span></summary>"+
    r.steps.map(s=>"<div class='rbStep "+({ok:"certOk",error:"certBad",warning:"certWarn"}[s.state]||"muted")+"'>"+({ok:"✓",error:"✕",warning:"!"}[s.state]||"◌")+" "+esc(s.name)+" <span class='muted'>"+esc(s.message)+"</span></div>").join("")+(r.error?"<div class='error rbStep'>"+esc(r.error)+"</div>":"");
   box.appendChild(x)});
 }
@@ -114,7 +114,7 @@ async function showRemoteSnapshots(d,only){
 async function loadBackups(){
  const box=rbEl("backups");if(!box)return;
  try{const d=await getJson("/api/backups");box.innerHTML=d.backups.length?"":"<div class='muted'>Zatím žádné snapshoty.</div>";
-  const kinds={"local-volume-snapshot":"ruční","pre-migration-volume-snapshot":"před migrací","pre-restore-volume-snapshot":"před obnovou"};
+  const kinds={"local-volume-snapshot":"ruční","pre-migration-volume-snapshot":"před migrací","pre-restore-volume-snapshot":"před obnovou","pre-update-volume-snapshot":"před aktualizací"};
   d.backups.forEach(b=>{const v=b.value||{},name=(v.stack||{}).name||v.id;box.appendChild(rbItem(name,[(kinds[v.type]||v.type)+" · "+rbDate(v.created_at)+" · "+(v.stack||{}).endpoint+" · "+(v.volumes||[]).length+" volumes"],[
    rbButton("Obnovit",async()=>{if(!confirm("Vrátit data stacku "+name+" do stavu "+rbDate(v.created_at)+"?\n\nSoučasný stav se předtím uloží jako další snapshot."))return;await rbSend("POST","/api/backups/"+v.id+"/restore");go("backups/runs")}),
    rbButton("Smazat",async()=>{if(!confirm("Trvale smazat tento snapshot stacku "+name+"?"))return;await rbSend("DELETE","/api/backups/"+v.id);await loadBackups()})]))})

@@ -314,7 +314,7 @@ def test_one_broken_destination_does_not_stop_the_other(world, api, nas):
 
 
 @real
-@pytest.mark.parametrize("kind, crash", [("backup", "dsm-local-copy-"), ("backup", "upload"), ("restore", "dsm-local-copy-"), ("restore", "replace")])
+@pytest.mark.parametrize("kind, crash", [("snapshot", "dsm-local-copy-"), ("backup", "dsm-local-copy-"), ("backup", "upload"), ("restore", "dsm-local-copy-"), ("restore", "replace")])
 def test_dsm_restart_during_operation(world, api, nas, kind, crash):
     dest = add_nas(api, nas)["id"]; plan(api, dest); backup(api)
     snap = snapshots(api, dest)[0]["id"]
@@ -345,6 +345,8 @@ def test_dsm_restart_during_operation(world, api, nas, kind, crash):
         with pytest.raises(asyncio.CancelledError):
             if kind == "backup":
                 backup(api)
+            elif kind == "snapshot":
+                asyncio.run(backups.local_snapshot("shop"))
             else:
                 restore(api, destination=dest, snapshot=snap)
     assert crashed
