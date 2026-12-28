@@ -195,6 +195,7 @@ async def deploy_delete(stack_id: int, request: Request, session=Depends(_write)
             conn.execute("DELETE FROM backup_policies WHERE stack_name=?", (name,))
             conn.execute("DELETE FROM stack_versions WHERE stack_name=?", (name,))
             conn.execute("DELETE FROM stack_updates WHERE stack_name=?", (name,))
+            conn.execute("DELETE FROM app_settings WHERE key=?", ("github_token:" + name,))
         failed = []
         for volume in volumes:
             try:

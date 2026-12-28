@@ -1,7 +1,7 @@
 from ..core import *
 from ..backup_tool import run_tool
 from ..stacks import add_version, get_versions, remember_current, run_update, start_job, VARIABLE
-from ..updates import (get_config, save_options, delete_config, config_for_token, token_hash, app_api_url, check_update, current_version, start_app_update,
+from ..updates import (github_token, set_github_token, get_config, save_options, delete_config, config_for_token, token_hash, app_api_url, check_update, current_version, start_app_update,
                        running_update, _set)
 from .stacks import _read, _write, _stack, _claim
 
@@ -36,7 +36,7 @@ async def updates_detail(stack_id: int, session=Depends(_read)):
         url, url_error = "", str(exc)
     used = {m[2] or m[5] for m in VARIABLE.finditer(compose)}
     return {"options": config and config["options"], "check": config and config["check"], "key": bool(config and config["token_hash"]),
-            "github_token": bool(setting_get("github_token", "")), "url": url, "url_error": url_error, "suggest": _suggest(stack, compose),
+            "github_token": github_token(stack["Name"])[1], "url": url, "url_error": url_error, "suggest": _suggest(stack, compose),
             "reads": sorted(used & {"DSM_UPDATE_URL", "DSM_UPDATE_TOKEN", "UPDATE_WEBHOOK_URL"}), "last": _job(running_update(stack["Name"]))}
 
 
@@ -50,7 +50,12 @@ async def updates_save(stack_id: int, request: Request, session=Depends(_write))
         options[key] = value
     options["path"] = options["path"].strip("/")
     options["snapshot"] = bool(p.get("snapshot", True)); options["app_channel"] = bool(p.get("app_channel"))
+    token = str(p.get("github_token") or "").strip()
+    if token and not re.fullmatch(r"[\w-]{20,300}", token):
+        raise HTTPException(400, "Token GitHubu nemá správný tvar")
     save_options(stack["Name"], options)
+    if token:
+        set_github_token(stack["Name"], token)
     return {"check": await check_update(stack, get_config(stack["Name"]), force=True)}
 
 
@@ -58,6 +63,13 @@ async def updates_save(stack_id: int, request: Request, session=Depends(_write))
 async def updates_delete(stack_id: int, session=Depends(_write)):
     delete_config((await _stack(stack_id))["Name"])
     return {"ok": True}
+
+
+@app.delete("/api/deploy/stacks/{stack_id}/updates/github-token")
+async def updates_github_token_delete(stack_id: int, session=Depends(_write)):
+    stack, _ = await _configured(stack_id)
+    set_github_token(stack["Name"], "")
+    return {"check": await check_update(stack, get_config(stack["Name"]), force=True)}
 
 
 async def _configured(stack_id):

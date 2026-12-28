@@ -45,7 +45,7 @@ def github(world):
 @pytest.fixture
 def api(world, github, _api, monkeypatch):
     with core.db() as conn:
-        conn.execute("DELETE FROM stack_updates"); conn.execute("DELETE FROM backup_runs")
+        conn.execute("DELETE FROM stack_updates"); conn.execute("DELETE FROM backup_runs"); conn.execute("DELETE FROM app_settings WHERE key LIKE 'github_token:%'")
     core.setting_set("github_token", "gh-secret"); core.setting_set("app_api_url", "http://192.168.46.9:8082")
     monkeypatch.setattr(updates, "start_job", _api.start_job)
     monkeypatch.setattr(routes, "start_job", _api.start_job)
@@ -272,3 +272,38 @@ def test_webhook_key_is_not_logged():
     record = logging.LogRecord("uvicorn.access", 20, "", 0, '%s - "%s %s HTTP/%s" %d', ("1.2.3.4", "POST", "/api/app/webhook/SECRETKEY?IS_VERSION=1", "1.1", 202), None)
     assert all(f.filter(record) for f in logging.getLogger("uvicorn.access").filters)
     assert "SECRETKEY" not in record.getMessage() and "IS_VERSION=1" in record.getMessage()
+
+
+OWN = "github_pat_" + "o" * 30
+
+
+def test_own_token_wins_and_stays_with_its_stack(api, github):
+    assert setup(api, github_token=OWN)["available"]
+    assert {auth for _, auth in github.calls} == {"Bearer " + OWN}
+    detail = api.get(BASE)
+    assert detail.json()["github_token"] == "app" and OWN not in detail.text
+    assert updates.github_token("other") == ("gh-secret", "global")
+    setup(api)  # an empty field keeps the token
+    assert updates.github_token("shop") == (OWN, "app")
+    github.calls.clear()
+    assert api.delete(BASE + "/github-token").status_code == 200
+    assert {auth for _, auth in github.calls} == {"Bearer gh-secret"}
+
+
+def test_public_repository_needs_no_token(api, github):
+    core.setting_set("github_token", "")
+    assert setup(api)["available"] and {auth for _, auth in github.calls} == {None}
+    assert api.get(BASE).json()["github_token"] == ""
+
+
+def test_own_token_is_removed_with_configuration(world, api):
+    setup(api, github_token=OWN)
+    assert api.delete(BASE).status_code == 200
+    assert updates.github_token("shop")[1] == "global"
+
+
+def test_rejected_token_says_where_it_is_stored(api, github):
+    github.fail = 401
+    assert "v Nastavení" in setup(api)["error"]
+    assert "u této aplikace" in setup(api, github_token=OWN)["error"]
+    assert api.put(BASE, json={**OPTIONS, "github_token": "bad token"}).status_code == 400

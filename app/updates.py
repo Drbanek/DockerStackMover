@@ -37,7 +37,7 @@ with db() as _conn:
 # --- configuration ---------------------------------------------------------------
 
 def _row(r):
-    return {"stack_name": r["stack_name"], "options": json.loads(r["options_json"]), "token_hash": r["token_hash"],
+    return {"stack_name": r["stack_name"], "options": {**json.loads(r["options_json"]), "stack": r["stack_name"]}, "token_hash": r["token_hash"],
             "check": json.loads(r["check_json"]) if r["check_json"] else None}
 
 
@@ -68,6 +68,7 @@ def _set(name, column, value):
 def delete_config(name):
     with db() as conn:
         conn.execute("DELETE FROM stack_updates WHERE stack_name=?", (name,))
+        conn.execute("DELETE FROM app_settings WHERE key=?", ("github_token:" + name,))
 
 
 def token_hash(token):
@@ -93,25 +94,41 @@ def app_api_url():
 
 # --- GitHub ------------------------------------------------------------------------
 
-async def github(path, params=None, raw=False, missing=None):
+def github_token(name):
+    """The application's own token wins over the shared one. Returns (token, "app" | "global" | "")."""
+    own = setting_get("github_token:" + name, "")
+    shared = setting_get("github_token", "")
+    return (own, "app") if own else (shared, "global") if shared else ("", "")
+
+
+def set_github_token(name, token):
+    if token:
+        setting_set("github_token:" + name, token, True)
+    else:
+        with db() as conn:
+            conn.execute("DELETE FROM app_settings WHERE key=?", ("github_token:" + name,))
+
+
+async def github(options, path, params=None, raw=False, missing=None):
     headers = {"Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "DockerStackMover/" + APP_VERSION}
-    token = setting_get("github_token", "")
+    token, source = github_token(options["stack"])
+    where = "u této aplikace" if source == "app" else "v Nastavení → Integrace"
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
         async with httpx.AsyncClient(timeout=8) as c:
-            r = await c.get(GITHUB + path, params=params, headers=headers)
+            r = await c.get(GITHUB + "/repos/" + options["repo"] + path, params=params, headers=headers)
     except httpx.HTTPError:
         raise RuntimeError("GitHub neodpověděl, zkus to za chvíli")
     if r.status_code == 404 and missing is not None:
         return missing
     if r.status_code == 401:
-        raise RuntimeError("GitHub odmítl token. Zkontroluj ho v Nastavení → Integrace")
+        raise RuntimeError("GitHub odmítl token uložený " + where + ". Možná vypršel")
     if r.status_code in (403, 429):
         raise RuntimeError("GitHub přístup odmítl: chybí oprávnění tokenu, nebo je vyčerpaný limit dotazů")
     if r.status_code == 404:
-        raise RuntimeError("Na GitHubu nenalezeno: " + path.split("?")[0].removeprefix("/repos/") + ("" if token else ". Soukromý repozitář potřebuje token v Nastavení → Integrace"))
+        raise RuntimeError("Na GitHubu nenalezeno: " + options["repo"] + path + (". Token uložený " + where + " možná nemá k repozitáři přístup" if token else ". Soukromý repozitář potřebuje token"))
     if r.status_code != 200:
         raise RuntimeError("GitHub vrátil chybu " + str(r.status_code))
     return r.text if raw else r.json()
@@ -130,7 +147,7 @@ def _line(text):
 
 
 async def _latest_commit(options, current):
-    runs = await github("/repos/" + options["repo"] + "/actions/workflows/" + options["workflow"] + "/runs",
+    runs = await github(options, "/actions/workflows/" + options["workflow"] + "/runs",
                         {"branch": options["branch"], "event": "push", "status": "success", "per_page": 1})
     run = next(iter(runs.get("workflow_runs") or []), None)
     if not run or run["head_sha"] == current:
@@ -138,7 +155,7 @@ async def _latest_commit(options, current):
     sha, head = run["head_sha"], run.get("head_commit") or {}
     notes = [{"title": _line(head.get("message")), "body": "", "date": head.get("timestamp")}]
     if RELEASE.fullmatch(current) or COMMIT.fullmatch(current):
-        diff = await github("/repos/" + options["repo"] + "/compare/" + _ref(current) + "..." + sha, missing={})
+        diff = await github(options, "/compare/" + _ref(current) + "..." + sha, missing={})
         # The running commit can be newer than the last finished build.
         if diff.get("status") in ("behind", "identical"):
             return None
@@ -149,7 +166,7 @@ async def _latest_commit(options, current):
 
 async def _latest_release(options, current):
     releases = []
-    for r in await github("/repos/" + options["repo"] + "/releases", {"per_page": 30}):
+    for r in await github(options, "/releases", {"per_page": 30}):
         version = r["tag_name"].removeprefix("v")
         if not r["draft"] and not r["prerelease"] and RELEASE.fullmatch(version):
             releases.append((_version(version), version, r))
@@ -165,7 +182,7 @@ async def _latest_release(options, current):
 
 
 async def repo_compose(options, version):
-    return await github("/repos/" + options["repo"] + "/contents/" + options["path"], {"ref": _ref(version)}, raw=True)
+    return await github(options, "/contents/" + options["path"], {"ref": _ref(version)}, raw=True)
 
 
 # --- version check -------------------------------------------------------------------
@@ -200,7 +217,7 @@ async def check_update(stack, config, channel=None, force=False):
     try:
         result["available"] = await (_latest_commit if channel == "dev" else _latest_release)(options, current)
         if options["path"] and (RELEASE.fullmatch(current) or COMMIT.fullmatch(current)):
-            original = await github("/repos/" + options["repo"] + "/contents/" + options["path"], {"ref": _ref(current)}, raw=True, missing="")
+            original = await github(options, "/contents/" + options["path"], {"ref": _ref(current)}, raw=True, missing="")
             if original:
                 result["customised"] = _without_host_ports(original) != _without_host_ports(await get_stack_file(stack["Id"]))
     except Exception as exc:

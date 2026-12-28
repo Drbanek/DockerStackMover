@@ -1,6 +1,6 @@
 import os
 
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.6.1"
 import re
 import httpx
 import asyncio
