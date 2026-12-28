@@ -1,0 +1,38 @@
+services:
+  wordpress:
+    image: wordpress:${APP_VERSION}-php8.3-apache
+    restart: unless-stopped
+    # Obrázky a šablony vzhledu bývají větší než výchozí limit 2 MB.
+    command: ["bash", "-c", "printf 'upload_max_filesize=64M\\npost_max_size=64M\\nmemory_limit=256M\\n' > /usr/local/etc/php/conf.d/uploads.ini && exec docker-entrypoint.sh apache2-foreground"]
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD:?}
+    volumes:
+      - html:/var/www/html
+    expose:
+      - "80"
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: mariadb:12.3
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: ${DB_PASSWORD:?}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_AUTO_UPGRADE: "1"
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 60s
+      interval: 10s
+      timeout: 5s
+      retries: 6
+volumes:
+  html:
+  db:

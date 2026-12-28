@@ -1,0 +1,39 @@
+services:
+  ghost:
+    image: ghost:${APP_VERSION}-alpine
+    restart: unless-stopped
+    environment:
+      url: https://${APP_DOMAIN:?}
+      database__client: mysql
+      database__connection__host: db
+      database__connection__user: ghost
+      database__connection__password: ${DB_PASSWORD:?}
+      database__connection__database: ghost
+      # Bez nastaveného e-mailu by se z nového zařízení nešlo přihlásit.
+      security__staffDeviceVerification: "false"
+    volumes:
+      - content:/var/lib/ghost/content
+    expose:
+      - "2368"
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ghost
+      MYSQL_USER: ghost
+      MYSQL_PASSWORD: ${DB_PASSWORD:?}
+      MYSQL_RANDOM_ROOT_PASSWORD: "1"
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u ghost -p$$MYSQL_PASSWORD"]
+      start_period: 90s
+      interval: 10s
+      timeout: 5s
+      retries: 6
+volumes:
+  content:
+  db:

@@ -881,6 +881,10 @@ async def proxy_route_create(stack_id: int, request: Request, session=Depends(re
     service = str(payload.get("service") or "").strip()
     try: container_port = int(payload.get("container_port") or 0)
     except Exception: container_port = 0
+    return await create_proxy_route(stack_id, host, service, container_port)
+
+
+async def create_proxy_route(stack_id, host, service="", container_port=0):
     if not re.fullmatch(r"[a-z0-9.-]+", host) or "." not in host:
         raise HTTPException(400, "Zadej platnou doménu.")
     detail = await build_detail(stack_id)

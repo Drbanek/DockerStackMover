@@ -1,7 +1,8 @@
 from ..core import *
 from ..backup_tool import run_tool
 from ..stacks import add_version, get_versions, remember_current, run_update, start_job, VARIABLE
-from ..updates import (github_token, set_github_token, get_repos, get_configs, save_repo, delete_repo, check_repo_access, get_config, save_options, delete_config, config_for_token, token_hash, app_api_url, check_update, current_version, start_app_update,
+from ..catalog import remote_apps
+from ..updates import (get_catalog_repos, github_token, set_github_token, get_repos, get_configs, save_repo, delete_repo, check_repo_access, get_config, save_options, delete_config, config_for_token, token_hash, app_api_url, check_update, current_version, start_app_update,
                        running_update, _set)
 from .stacks import _read, _write, _stack, _claim
 
@@ -162,7 +163,7 @@ async def updates_key_delete(stack_id: int, session=Depends(_write)):
 async def repos_list(session=Depends(require_permission("admin"))):
     configs = [c for c in get_configs() if github_token(c["stack_name"], "")[1] != "app"]
     return {"global_token": bool(setting_get("github_token", "")),
-            "repos": [{"repo": repo, "token": bool(token), "stacks": [c["stack_name"] for c in configs if c["options"]["repo"].lower() == repo.lower()]}
+            "repos": [{"repo": repo, "token": bool(token), "catalog": repo in get_catalog_repos(), "stacks": [c["stack_name"] for c in configs if (c["options"].get("catalog") or c["options"]["repo"]).lower() == repo.lower()]}
                       for repo, token in get_repos().items()]}
 
 
@@ -185,8 +186,12 @@ async def repos_save(request: Request, session=Depends(_admin_write)):
         missing = await check_repo_access(repo, token)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc))
-    save_repo(repo, token)
-    return {"missing": missing}
+    save_repo(repo, token, bool(p.get("catalog")))
+    if not p.get("catalog"):
+        return {"missing": missing}
+    repo = next(r for r in get_catalog_repos() if r.lower() == repo.lower())
+    apps, error = await remote_apps(repo, force=True)
+    return {"missing": [m for m in missing if m != "Actions"], "apps": len(apps), "catalog_error": error}
 
 
 @app.delete("/api/github/repos")

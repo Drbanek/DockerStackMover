@@ -26,6 +26,10 @@
 <div id="dpState"></div><div class="panel" data-panel="stacks/list">
 <div class="card"><div class="header"><strong>Stacky na NODE</strong><div class="rbActions"><input id="stackFilter" type="search" placeholder="Hledat stack nebo doménu" oninput="renderStackList()"><button data-permission="stacks" onclick="go('stacks/new')">+ Nový stack</button></div></div><div class="body"><div id="stacks"></div></div></div>
 </div>
+<div class="panel" data-panel="stacks/catalog">
+<div id="catalogInstall" class="card"></div>
+<div id="catalogBrowse" class="card"><div class="header"><strong>Katalog aplikací</strong><div class="rbActions"><input id="catalogFilter" type="search" placeholder="Hledat aplikaci" aria-label="Hledat aplikaci" oninput="renderCatalog()"><select id="catalogCategory" aria-label="Kategorie" onchange="renderCatalog()"></select><button class="secondary" onclick="loadCatalog(true)">Obnovit</button></div></div><div class="body"><div id="catalogList"></div></div></div>
+</div>
 <div class="panel" data-panel="stacks/moves">
 <div class="card"><div class="header"><strong>Historie přesunů</strong></div><div class="body" id="history"></div></div>
 </div>
@@ -117,7 +121,7 @@
 </div>
 </section>
 </div>
-<script src="/static/i18n.js"></script><script src="/static/nav.js"></script><script src="/static/users.js"></script><script src="/static/base.js"></script><script src="/static/stacks.js"></script><script src="/static/backups.js"></script><script src="/static/deploy.js"></script><script src="/static/updates.js"></script><script src="/static/migrations.js"></script><script src="/static/dns.js"></script><script src="/static/summary.js"></script>
+<script src="/static/i18n.js"></script><script src="/static/nav.js"></script><script src="/static/users.js"></script><script src="/static/base.js"></script><script src="/static/stacks.js"></script><script src="/static/backups.js"></script><script src="/static/deploy.js"></script><script src="/static/updates.js"></script><script src="/static/catalog.js"></script><script src="/static/migrations.js"></script><script src="/static/dns.js"></script><script src="/static/summary.js"></script>
 <script>
 async function discoverBootstrapHosts(){
   const out=document.getElementById('bootDiscovery');

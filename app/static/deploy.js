@@ -90,7 +90,8 @@ async function deploySend(method,url,body,name){
  // A failed attempt keeps the editor open, so nothing typed is lost.
  if(navView.key==="stack/updates"&&s&&navView.stack===s.id){await loadStackPage(s.id,"updates");return}
  if(j.status==="failed"){if(s&&navView.stack===s.id&&rbEl("dpEditor").childElementCount){const now=await dpGet(DP+"/stacks/"+s.id);rbEl("dpEditor").dataset.base=now.base}return}
- rbEl("dpEditor").innerHTML="";rbEl("dpNew").innerHTML="";if(s&&(navView.stack===s.id||navView.key==="stacks/new")){if(navView.stack===s.id&&navView.tab.id==="overview")await loadStackPage(s.id,"overview",true);else go("stacks/"+s.id)}
+ if(navView.key==="stacks/catalog"&&s)closeCatalogForm();
+ rbEl("dpEditor").innerHTML="";rbEl("dpNew").innerHTML="";if(s&&(navView.stack===s.id||navView.key==="stacks/new"||navView.key==="stacks/catalog")){if(navView.stack===s.id&&navView.tab.id==="overview")await loadStackPage(s.id,"overview",true);else go("stacks/"+s.id)}
 }
 function openDeployLogs(id,k){
  const box=rbEl("dpLogs");box.style.display="block";box.innerHTML="<div class='rbItem'><strong>Logy · "+esc(k.name)+"</strong><div class='rbActions'></div></div><pre class='dpLog'></pre>";

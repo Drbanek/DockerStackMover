@@ -1,0 +1,11 @@
+name: WordPress
+description: Web nebo blog s administrací v prohlížeči. Včetně databáze MariaDB.
+category: Web a obsah
+website: https://wordpress.org
+version: 7.2.0
+service: wordpress
+port: 80
+check: /wp-admin/install.php
+notes: Hned po instalaci otevři web a dokonči průvodce. Do té doby si správcovský účet může založit kdokoliv, kdo adresu najde. Samotný WordPress, pluginy a vzhledy se aktualizují v jeho administraci, tady se mění PHP a Apache.
+fields:
+  - {name: DB_PASSWORD, label: Heslo databáze, type: secret}

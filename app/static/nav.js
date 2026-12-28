@@ -8,6 +8,7 @@ const NAV=[
   {id:"certs",label:["Certifikáty","Certificates"],load:()=>loadCertOverview(false),seconds:60}]},
  {id:"stacks",label:["Stacky","Stacks"],can:()=>canDeploy()||hasPerm("migrations"),tabs:[
   {id:"list",label:["Seznam","List"],load:()=>loadStacks(),seconds:15},
+  {id:"catalog",label:["Katalog aplikací","App catalog"],can:()=>canDeploy(),load:async()=>{deployData=await dpGet(DP);return loadCatalog()},seconds:0},
   {id:"moves",label:["Historie přesunů","Move history"],can:()=>hasPerm("migrations"),load:()=>loadHistory(),seconds:10},
   {id:"new",hidden:true,can:()=>canDeploy(),load:()=>openNewStack(),seconds:0}]},
  {id:"backups",label:["Zálohy","Backups"],can:()=>hasPerm("admin"),tabs:[

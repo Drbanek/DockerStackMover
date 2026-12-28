@@ -28,6 +28,7 @@ DockerStackMover (DSM) je webový management a migrační systém pro Docker Com
 - explicitní potvrzení nebo rollback po úspěšné migraci
 - nasazení a správa stacků přímo z DSM: editor compose, kontrola, redeploy, logy a historie verzí (Portainer zůstává na pozadí)
 - šifrované zálohy na Synology (SFTP) a OneDrive s plánem, mazáním starých záloh a obnovou ([návod](docs/BACKUPS.md))
+- katalog aplikací (WordPress, Nextcloud, Vaultwarden…) s instalací na pár kliknutí a vlastními šablonami z GitHubu ([návod](docs/CATALOG.md))
 - aktualizace aplikací z GitHubu tlačítkem v DSM i přímo v aplikaci, bez přístupu do Portaineru ([návod](docs/APP-UPDATES.md))
 - historie migrací/snapshotů v SQLite
 - uživatelé, oprávnění, session a CSRF ochrana

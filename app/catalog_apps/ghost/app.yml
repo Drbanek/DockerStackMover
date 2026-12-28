@@ -1,0 +1,13 @@
+name: Ghost
+description: Blog a newsletter s rychlým editorem. Včetně databáze MySQL.
+category: Web a obsah
+website: https://ghost.org
+version: 6.85.1
+one_major_at_a_time: true
+service: ghost
+port: 2368
+domain: required
+check: /ghost/
+notes: Hned po instalaci otevři adresu s /ghost na konci a založ účet vlastníka. Do té doby to může udělat kdokoliv, kdo adresu najde. Odesílání e-mailů není nastavené, proto je vypnuté potvrzování přihlášení z nového zařízení. Obojí nastavíš v záložce Compose.
+fields:
+  - {name: DB_PASSWORD, label: Heslo databáze, type: secret}

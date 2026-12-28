@@ -305,3 +305,4 @@ a.stackCard{display:block;color:inherit;text-decoration:none}.stackCard.bad{bord
 /* Application updates */
 .upNote{margin-top:8px}.upNote .muted{font-size:13px}.upBody{white-space:pre-wrap;margin-top:3px}
 .rbItem>div:first-child{min-width:0;flex:1 1 320px;overflow-wrap:anywhere}
+.catalogHead{margin:16px 0 6px;font-weight:600}.catalogHead:first-child{margin-top:0}
