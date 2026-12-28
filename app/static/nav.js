@@ -25,7 +25,7 @@ const NAV=[
   {id:"add",label:["Přidat server","Add server"],can:()=>hasPerm("admin"),load:()=>{loadAppSettings();if(!rbEl("provState").childElementCount)return loadProvisionSites()},seconds:0},
   {id:"agents",label:["Agenti","Agents"],can:()=>hasPerm("admin"),load:()=>loadMaintenance(),seconds:0}]},
  {id:"settings",label:["Nastavení","Settings"],can:()=>hasPerm("admin"),tabs:[
-  {id:"integrations",label:["Integrace","Integrations"],load:()=>loadAppSettings(),seconds:0},
+  {id:"integrations",label:["Integrace","Integrations"],load:()=>Promise.all([loadAppSettings(),loadGithubRepos()]),seconds:0},
   {id:"users",label:["Uživatelé","Users"],load:()=>loadUsers(),seconds:0},
   {id:"access",label:["Přístup k DSM","Access to DSM"],load:()=>Promise.all([loadManagementAccess(),loadDsmPublicAccess()]),seconds:0},
   {id:"update",label:["Aktualizace","Update"],load:()=>loadUpdateStatus(),seconds:0}]}

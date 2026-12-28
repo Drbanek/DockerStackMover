@@ -1,7 +1,7 @@
 from ..core import *
 from ..backup_tool import run_tool
 from ..stacks import add_version, get_versions, remember_current, run_update, start_job, VARIABLE
-from ..updates import (get_config, save_options, delete_config, config_for_token, token_hash, app_api_url, check_update, current_version, start_app_update,
+from ..updates import (github_token, set_github_token, get_repos, get_configs, save_repo, delete_repo, check_repo_access, get_config, save_options, delete_config, config_for_token, token_hash, app_api_url, check_update, current_version, start_app_update,
                        running_update, _set)
 from .stacks import _read, _write, _stack, _claim
 
@@ -12,13 +12,21 @@ FIELDS = {"repo": (r"(?!.*\.\.)[\w.-]+/[\w.-]+", "Repozitář zadej jako vlastn�
           "workflow": (r"[\w.-]+", "Neplatný soubor workflow", "ci.yml"),
           "channel": ("dev|release", "Neplatný kanál", "release")}
 
+TOKEN = re.compile(r"[\w-]{20,300}")
+
 
 def _suggest(stack, compose):
     """Prefill the form from the Git link in Portainer and from the image names."""
     git = stack.get("GitConfig") or {}
     repo = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", str(git.get("URL") or ""))
     image = re.search(r"image:\s*[\"']?ghcr\.io/([\w.-]+/[\w.-]+):\$\{?(\w+)", compose)
-    return {"repo": repo[1] if repo else image[1] if image else "", "path": str(git.get("ConfigFilePath") or ""), "variable": image[2] if image else ""}
+    name = repo[1] if repo else image[1] if image else ""
+    listed = get_repos()
+    if not repo and name.lower() not in [r.lower() for r in listed]:
+        # An image is often named differently than its repository, the owner is the same.
+        same_owner = [r for r in listed if r.split("/")[0].lower() == name.split("/")[0].lower()]
+        name = same_owner[0] if len(same_owner) == 1 else name
+    return {"repo": name, "path": str(git.get("ConfigFilePath") or ""), "variable": image[2] if image else ""}
 
 
 def _job(row):
@@ -36,7 +44,7 @@ async def updates_detail(stack_id: int, session=Depends(_read)):
         url, url_error = "", str(exc)
     used = {m[2] or m[5] for m in VARIABLE.finditer(compose)}
     return {"options": config and config["options"], "check": config and config["check"], "key": bool(config and config["token_hash"]),
-            "github_token": bool(setting_get("github_token", "")), "url": url, "url_error": url_error, "suggest": _suggest(stack, compose),
+            "github_token": github_token(stack["Name"], config["options"]["repo"] if config else "")[1], "repos": list(get_repos()), "url": url, "url_error": url_error, "suggest": _suggest(stack, compose),
             "reads": sorted(used & {"DSM_UPDATE_URL", "DSM_UPDATE_TOKEN", "UPDATE_WEBHOOK_URL"}), "last": _job(running_update(stack["Name"]))}
 
 
@@ -50,7 +58,12 @@ async def updates_save(stack_id: int, request: Request, session=Depends(_write))
         options[key] = value
     options["path"] = options["path"].strip("/")
     options["snapshot"] = bool(p.get("snapshot", True)); options["app_channel"] = bool(p.get("app_channel"))
+    token = str(p.get("github_token") or "").strip()
+    if token and not TOKEN.fullmatch(token):
+        raise HTTPException(400, "Token GitHubu nemá správný tvar")
     save_options(stack["Name"], options)
+    if token:
+        set_github_token(stack["Name"], token)
     return {"check": await check_update(stack, get_config(stack["Name"]), force=True)}
 
 
@@ -58,6 +71,13 @@ async def updates_save(stack_id: int, request: Request, session=Depends(_write))
 async def updates_delete(stack_id: int, session=Depends(_write)):
     delete_config((await _stack(stack_id))["Name"])
     return {"ok": True}
+
+
+@app.delete("/api/deploy/stacks/{stack_id}/updates/github-token")
+async def updates_github_token_delete(stack_id: int, session=Depends(_write)):
+    stack, _ = await _configured(stack_id)
+    set_github_token(stack["Name"], "")
+    return {"check": await check_update(stack, get_config(stack["Name"]), force=True)}
 
 
 async def _configured(stack_id):
@@ -133,6 +153,51 @@ async def updates_key(stack_id: int, session=Depends(_write)):
 async def updates_key_delete(stack_id: int, session=Depends(_write)):
     stack, _ = await _configured(stack_id)
     _set(stack["Name"], "token_hash", None)
+    return {"ok": True}
+
+
+# --- repositories in Settings ---------------------------------------------------------------
+
+@app.get("/api/github/repos")
+async def repos_list(session=Depends(require_permission("admin"))):
+    configs = [c for c in get_configs() if github_token(c["stack_name"], "")[1] != "app"]
+    return {"global_token": bool(setting_get("github_token", "")),
+            "repos": [{"repo": repo, "token": bool(token), "stacks": [c["stack_name"] for c in configs if c["options"]["repo"].lower() == repo.lower()]}
+                      for repo, token in get_repos().items()]}
+
+
+def _admin_write(session=Depends(require_csrf)):
+    if "admin" not in user_permissions(session.get("user", "")):
+        raise HTTPException(403, "Permission denied")
+    return session
+
+
+@app.put("/api/github/repos")
+async def repos_save(request: Request, session=Depends(_admin_write)):
+    p = await request.json(); repo = str(p.get("repo") or "").strip(); token = str(p.get("token") or "").strip()
+    if not re.fullmatch(FIELDS["repo"][0], repo):
+        raise HTTPException(400, FIELDS["repo"][1])
+    if token and not TOKEN.fullmatch(token):
+        raise HTTPException(400, "Token GitHubu nemá správný tvar")
+    if not token and not p.get("public"):
+        token = {k.lower(): v for k, v in get_repos().items()}.get(repo.lower(), "")
+    try:
+        missing = await check_repo_access(repo, token)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    save_repo(repo, token)
+    return {"missing": missing}
+
+
+@app.delete("/api/github/repos")
+async def repos_delete(repo: str, session=Depends(_admin_write)):
+    delete_repo(repo)
+    return {"ok": True}
+
+
+@app.delete("/api/github/global-token")
+async def global_token_delete(session=Depends(_admin_write)):
+    setting_set("github_token", "", True)
     return {"ok": True}
 
 

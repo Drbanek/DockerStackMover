@@ -4,8 +4,11 @@ DSM hlídá nové verze aplikace na GitHubu a nasadí je tlačítkem, v DSM i p�
 
 ## Nastavení
 
-1. V **Nastavení → Integrace** zadej token GitHubu jen pro čtení: fine-grained token s přístupem k repozitářům aplikací a oprávněním *Contents: Read* a *Actions: Read*.
-2. U stacku otevři **Aktualizace** a vyplň repozitář, proměnnou s verzí a cestu k compose. Například pro IS: `itsit-cz/IS`, `IS_VERSION`, `deploy/docker-compose.yml`.
+1. Pro soukromý repozitář připrav na GitHubu fine-grained token jen pro čtení s oprávněním *Contents: Read* a *Actions: Read*. Veřejný repozitář token nepotřebuje.
+   - **Seznam repozitářů** (**Nastavení → Integrace → Repozitáře na GitHubu**): každý repozitář má vlastní token, u stacku ho jen vybereš. DSM token při uložení ověří.
+   - **Token u aplikace** (stack → **Aktualizace** → *Jiný repozitář*) platí jen pro tento stack a má přednost. Hodí se tomu, kdo nespravuje celé DSM.
+   - Globální token zadaný v DSM 2.6.0 platí dál pro repozitáře mimo seznam. V seznamu ho můžeš smazat.
+2. U stacku otevři **Aktualizace** a vyber repozitář a vyplň proměnnou s verzí a cestu k compose. Například pro IS: `itsit-cz/IS`, `IS_VERSION`, `deploy/docker-compose.yml`.
 3. Zvol kanál:
    - **Vydané verze:** GitHub Release s tagem `vX.Y.Z`, nasadí se image `X.Y.Z`.
    - **Vývoj:** poslední změna ve větvi, u které úspěšně doběhlo workflow. Nasadí se image s celým hashem commitu.

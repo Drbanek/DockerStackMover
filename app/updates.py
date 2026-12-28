@@ -32,12 +32,13 @@ logging.getLogger("uvicorn.access").addFilter(_HideWebhookKey())
 with db() as _conn:
     _conn.execute("""CREATE TABLE IF NOT EXISTS stack_updates (stack_name TEXT PRIMARY KEY, options_json TEXT NOT NULL,
         token_hash TEXT, check_json TEXT, updated_at TEXT NOT NULL)""")
+    _conn.execute("CREATE TABLE IF NOT EXISTS github_repos (repo TEXT PRIMARY KEY COLLATE NOCASE, token TEXT NOT NULL, updated_at TEXT NOT NULL)")
 
 
 # --- configuration ---------------------------------------------------------------
 
 def _row(r):
-    return {"stack_name": r["stack_name"], "options": json.loads(r["options_json"]), "token_hash": r["token_hash"],
+    return {"stack_name": r["stack_name"], "options": {**json.loads(r["options_json"]), "stack": r["stack_name"]}, "token_hash": r["token_hash"],
             "check": json.loads(r["check_json"]) if r["check_json"] else None}
 
 
@@ -68,6 +69,7 @@ def _set(name, column, value):
 def delete_config(name):
     with db() as conn:
         conn.execute("DELETE FROM stack_updates WHERE stack_name=?", (name,))
+        conn.execute("DELETE FROM app_settings WHERE key=?", ("github_token:" + name,))
 
 
 def token_hash(token):
@@ -93,25 +95,80 @@ def app_api_url():
 
 # --- GitHub ------------------------------------------------------------------------
 
-async def github(path, params=None, raw=False, missing=None):
+def get_repos():
+    """{repository: token}; an empty token means a public repository."""
+    with db() as conn:
+        return {r["repo"]: r["token"] for r in conn.execute("SELECT repo, token FROM github_repos ORDER BY repo COLLATE NOCASE").fetchall()}
+
+
+def save_repo(repo, token):
+    with db() as conn:
+        conn.execute("""INSERT INTO github_repos(repo,token,updated_at) VALUES(?,?,?)
+            ON CONFLICT(repo) DO UPDATE SET token=excluded.token, updated_at=excluded.updated_at""", (repo, token, utcnow()))
+
+
+def delete_repo(repo):
+    with db() as conn:
+        conn.execute("DELETE FROM github_repos WHERE repo=?", (repo,))
+
+
+def github_token(name, repo):
+    """The application's own token, then the token of the listed repository, then the global
+    one saved by DSM 2.6.0. Returns (token, "app" | "repo" | "global" | "")."""
+    own = setting_get("github_token:" + name, "")
+    if own:
+        return own, "app"
+    listed = {k.lower(): v for k, v in get_repos().items()}
+    if repo.lower() in listed:
+        return listed[repo.lower()], "repo" if listed[repo.lower()] else ""
+    shared = setting_get("github_token", "")
+    return shared, "global" if shared else ""
+
+
+async def check_repo_access(repo, token):
+    """Fail when the repository cannot be read, return what else the token is missing."""
+    options, missing = {"repo": repo}, []
+    await github(options, "", token=token)
+    for path, name in (("/contents/", "Contents"), ("/actions/workflows", "Actions")):
+        try:
+            await github(options, path, {"per_page": 1}, missing={}, token=token)
+        except RuntimeError as exc:
+            if "oprávnění" not in str(exc):
+                raise
+            missing.append(name)
+    return missing
+
+
+def set_github_token(name, token):
+    if token:
+        setting_set("github_token:" + name, token, True)
+    else:
+        with db() as conn:
+            conn.execute("DELETE FROM app_settings WHERE key=?", ("github_token:" + name,))
+
+
+async def github(options, path, params=None, raw=False, missing=None, token=None):
     headers = {"Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "DockerStackMover/" + APP_VERSION}
-    token = setting_get("github_token", "")
+    source = "new"
+    if token is None:
+        token, source = github_token(options["stack"], options["repo"])
+    where = {"app": "uložený u této aplikace", "new": "zadaný u repozitáře"}.get(source, "uložený v Nastavení → Integrace")
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
         async with httpx.AsyncClient(timeout=8) as c:
-            r = await c.get(GITHUB + path, params=params, headers=headers)
+            r = await c.get(GITHUB + "/repos/" + options["repo"] + path, params=params, headers=headers)
     except httpx.HTTPError:
         raise RuntimeError("GitHub neodpověděl, zkus to za chvíli")
     if r.status_code == 404 and missing is not None:
         return missing
     if r.status_code == 401:
-        raise RuntimeError("GitHub odmítl token. Zkontroluj ho v Nastavení → Integrace")
+        raise RuntimeError("GitHub odmítl token " + where + ". Možná vypršel")
     if r.status_code in (403, 429):
         raise RuntimeError("GitHub přístup odmítl: chybí oprávnění tokenu, nebo je vyčerpaný limit dotazů")
     if r.status_code == 404:
-        raise RuntimeError("Na GitHubu nenalezeno: " + path.split("?")[0].removeprefix("/repos/") + ("" if token else ". Soukromý repozitář potřebuje token v Nastavení → Integrace"))
+        raise RuntimeError("Na GitHubu nenalezeno: " + options["repo"] + path + (". Token " + where + " možná nemá k repozitáři přístup" if token else ". Soukromý repozitář potřebuje token"))
     if r.status_code != 200:
         raise RuntimeError("GitHub vrátil chybu " + str(r.status_code))
     return r.text if raw else r.json()
@@ -130,7 +187,7 @@ def _line(text):
 
 
 async def _latest_commit(options, current):
-    runs = await github("/repos/" + options["repo"] + "/actions/workflows/" + options["workflow"] + "/runs",
+    runs = await github(options, "/actions/workflows/" + options["workflow"] + "/runs",
                         {"branch": options["branch"], "event": "push", "status": "success", "per_page": 1})
     run = next(iter(runs.get("workflow_runs") or []), None)
     if not run or run["head_sha"] == current:
@@ -138,7 +195,7 @@ async def _latest_commit(options, current):
     sha, head = run["head_sha"], run.get("head_commit") or {}
     notes = [{"title": _line(head.get("message")), "body": "", "date": head.get("timestamp")}]
     if RELEASE.fullmatch(current) or COMMIT.fullmatch(current):
-        diff = await github("/repos/" + options["repo"] + "/compare/" + _ref(current) + "..." + sha, missing={})
+        diff = await github(options, "/compare/" + _ref(current) + "..." + sha, missing={})
         # The running commit can be newer than the last finished build.
         if diff.get("status") in ("behind", "identical"):
             return None
@@ -149,7 +206,7 @@ async def _latest_commit(options, current):
 
 async def _latest_release(options, current):
     releases = []
-    for r in await github("/repos/" + options["repo"] + "/releases", {"per_page": 30}):
+    for r in await github(options, "/releases", {"per_page": 30}):
         version = r["tag_name"].removeprefix("v")
         if not r["draft"] and not r["prerelease"] and RELEASE.fullmatch(version):
             releases.append((_version(version), version, r))
@@ -165,7 +222,7 @@ async def _latest_release(options, current):
 
 
 async def repo_compose(options, version):
-    return await github("/repos/" + options["repo"] + "/contents/" + options["path"], {"ref": _ref(version)}, raw=True)
+    return await github(options, "/contents/" + options["path"], {"ref": _ref(version)}, raw=True)
 
 
 # --- version check -------------------------------------------------------------------
@@ -200,7 +257,7 @@ async def check_update(stack, config, channel=None, force=False):
     try:
         result["available"] = await (_latest_commit if channel == "dev" else _latest_release)(options, current)
         if options["path"] and (RELEASE.fullmatch(current) or COMMIT.fullmatch(current)):
-            original = await github("/repos/" + options["repo"] + "/contents/" + options["path"], {"ref": _ref(current)}, raw=True, missing="")
+            original = await github(options, "/contents/" + options["path"], {"ref": _ref(current)}, raw=True, missing="")
             if original:
                 result["customised"] = _without_host_ports(original) != _without_host_ports(await get_stack_file(stack["Id"]))
     except Exception as exc:
