@@ -1,0 +1,27 @@
+name: Bezpečnost
+
+# Skutečné pakety proti firewallu a známé zranitelnosti v knihovnách. Jednou týdně i beze změny.
+on:
+  push:
+    paths: ['agent/**', 'app/routes/provisioning.py', 'install/**', 'requirements.txt', 'scripts/try_firewall.py', '.github/workflows/security.yml']
+  schedule:
+    - cron: '41 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firewall:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y -q nftables gcc && sudo python3 scripts/try_firewall.py
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -q pip-audit && pip-audit -r requirements.txt && pip-audit -r agent/requirements.txt
