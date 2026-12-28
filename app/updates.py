@@ -32,6 +32,7 @@ logging.getLogger("uvicorn.access").addFilter(_HideWebhookKey())
 with db() as _conn:
     _conn.execute("""CREATE TABLE IF NOT EXISTS stack_updates (stack_name TEXT PRIMARY KEY, options_json TEXT NOT NULL,
         token_hash TEXT, check_json TEXT, updated_at TEXT NOT NULL)""")
+    _conn.execute("CREATE TABLE IF NOT EXISTS github_repos (repo TEXT PRIMARY KEY COLLATE NOCASE, token TEXT NOT NULL, updated_at TEXT NOT NULL)")
 
 
 # --- configuration ---------------------------------------------------------------
@@ -94,11 +95,48 @@ def app_api_url():
 
 # --- GitHub ------------------------------------------------------------------------
 
-def github_token(name):
-    """The application's own token wins over the shared one. Returns (token, "app" | "global" | "")."""
+def get_repos():
+    """{repository: token}; an empty token means a public repository."""
+    with db() as conn:
+        return {r["repo"]: r["token"] for r in conn.execute("SELECT repo, token FROM github_repos ORDER BY repo COLLATE NOCASE").fetchall()}
+
+
+def save_repo(repo, token):
+    with db() as conn:
+        conn.execute("""INSERT INTO github_repos(repo,token,updated_at) VALUES(?,?,?)
+            ON CONFLICT(repo) DO UPDATE SET token=excluded.token, updated_at=excluded.updated_at""", (repo, token, utcnow()))
+
+
+def delete_repo(repo):
+    with db() as conn:
+        conn.execute("DELETE FROM github_repos WHERE repo=?", (repo,))
+
+
+def github_token(name, repo):
+    """The application's own token, then the token of the listed repository, then the global
+    one saved by DSM 2.6.0. Returns (token, "app" | "repo" | "global" | "")."""
     own = setting_get("github_token:" + name, "")
+    if own:
+        return own, "app"
+    listed = {k.lower(): v for k, v in get_repos().items()}
+    if repo.lower() in listed:
+        return listed[repo.lower()], "repo" if listed[repo.lower()] else ""
     shared = setting_get("github_token", "")
-    return (own, "app") if own else (shared, "global") if shared else ("", "")
+    return shared, "global" if shared else ""
+
+
+async def check_repo_access(repo, token):
+    """Fail when the repository cannot be read, return what else the token is missing."""
+    options, missing = {"repo": repo}, []
+    await github(options, "", token=token)
+    for path, name in (("/contents/", "Contents"), ("/actions/workflows", "Actions")):
+        try:
+            await github(options, path, {"per_page": 1}, missing={}, token=token)
+        except RuntimeError as exc:
+            if "oprávnění" not in str(exc):
+                raise
+            missing.append(name)
+    return missing
 
 
 def set_github_token(name, token):
@@ -109,11 +147,13 @@ def set_github_token(name, token):
             conn.execute("DELETE FROM app_settings WHERE key=?", ("github_token:" + name,))
 
 
-async def github(options, path, params=None, raw=False, missing=None):
+async def github(options, path, params=None, raw=False, missing=None, token=None):
     headers = {"Accept": "application/vnd.github.raw+json" if raw else "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "DockerStackMover/" + APP_VERSION}
-    token, source = github_token(options["stack"])
-    where = "u této aplikace" if source == "app" else "v Nastavení → Integrace"
+    source = "new"
+    if token is None:
+        token, source = github_token(options["stack"], options["repo"])
+    where = {"app": "uložený u této aplikace", "new": "zadaný u repozitáře"}.get(source, "uložený v Nastavení → Integrace")
     if token:
         headers["Authorization"] = "Bearer " + token
     try:
@@ -124,11 +164,11 @@ async def github(options, path, params=None, raw=False, missing=None):
     if r.status_code == 404 and missing is not None:
         return missing
     if r.status_code == 401:
-        raise RuntimeError("GitHub odmítl token uložený " + where + ". Možná vypršel")
+        raise RuntimeError("GitHub odmítl token " + where + ". Možná vypršel")
     if r.status_code in (403, 429):
         raise RuntimeError("GitHub přístup odmítl: chybí oprávnění tokenu, nebo je vyčerpaný limit dotazů")
     if r.status_code == 404:
-        raise RuntimeError("Na GitHubu nenalezeno: " + options["repo"] + path + (". Token uložený " + where + " možná nemá k repozitáři přístup" if token else ". Soukromý repozitář potřebuje token"))
+        raise RuntimeError("Na GitHubu nenalezeno: " + options["repo"] + path + (". Token " + where + " možná nemá k repozitáři přístup" if token else ". Soukromý repozitář potřebuje token"))
     if r.status_code != 200:
         raise RuntimeError("GitHub vrátil chybu " + str(r.status_code))
     return r.text if raw else r.json()

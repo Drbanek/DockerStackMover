@@ -16,12 +16,16 @@ BASE = "/api/deploy/stacks/10/updates"
 
 
 class GitHub:
+    no_actions = False
     def __init__(self):
         self.head, self.compare, self.compose, self.fail, self.calls = NEW, "ahead", {OLD: REPO, NEW: REPO, "v1.2.0": REPO, "v1.1.0": REPO}, None, []
         self.releases = [("v1.1.0", False), ("v1.2.0", False), ("v2.0.0", True), ("nightly", False)]
 
     def __call__(self, request):
-        path = request.url.path; self.calls.append((path, request.headers.get("authorization")))
+        path = request.url.path
+        if path.endswith("/actions/workflows") and self.no_actions:
+            return httpx.Response(403)
+        self.calls.append((path, request.headers.get("authorization")))
         if self.fail:
             return httpx.Response(self.fail)
         if path.endswith("/runs"):
@@ -31,6 +35,8 @@ class GitHub:
             return httpx.Response(200, json={"status": self.compare, "commits": [{"commit": {"message": m, "author": {"date": "2026-12-26T10:00:00Z"}}} for m in ("First\n\nbody", "Merge x", "Second")]})
         if path.endswith("/releases"):
             return httpx.Response(200, json=[{"tag_name": t, "name": None, "body": "Popis", "draft": False, "prerelease": p, "published_at": "2026-12-01T10:00:00Z"} for t, p in self.releases])
+        if path.count("/") == 3 or path.endswith(("/contents/", "/workflows")):
+            return httpx.Response(200, json={})
         text = self.compose.get(request.url.params["ref"])
         return httpx.Response(200, text=text) if text else httpx.Response(404)
 
@@ -45,7 +51,7 @@ def github(world):
 @pytest.fixture
 def api(world, github, _api, monkeypatch):
     with core.db() as conn:
-        conn.execute("DELETE FROM stack_updates"); conn.execute("DELETE FROM backup_runs"); conn.execute("DELETE FROM app_settings WHERE key LIKE 'github_token:%'")
+        conn.execute("DELETE FROM stack_updates"); conn.execute("DELETE FROM backup_runs"); conn.execute("DELETE FROM github_repos"); conn.execute("DELETE FROM app_settings WHERE key LIKE 'github_token:%'")
     core.setting_set("github_token", "gh-secret"); core.setting_set("app_api_url", "http://192.168.46.9:8082")
     monkeypatch.setattr(updates, "start_job", _api.start_job)
     monkeypatch.setattr(routes, "start_job", _api.start_job)
@@ -282,9 +288,9 @@ def test_own_token_wins_and_stays_with_its_stack(api, github):
     assert {auth for _, auth in github.calls} == {"Bearer " + OWN}
     detail = api.get(BASE)
     assert detail.json()["github_token"] == "app" and OWN not in detail.text
-    assert updates.github_token("other") == ("gh-secret", "global")
+    assert updates.github_token("other", "a/b") == ("gh-secret", "global")
     setup(api)  # an empty field keeps the token
-    assert updates.github_token("shop") == (OWN, "app")
+    assert updates.github_token("shop", "itsit-cz/IS") == (OWN, "app")
     github.calls.clear()
     assert api.delete(BASE + "/github-token").status_code == 200
     assert {auth for _, auth in github.calls} == {"Bearer gh-secret"}
@@ -299,7 +305,7 @@ def test_public_repository_needs_no_token(api, github):
 def test_own_token_is_removed_with_configuration(world, api):
     setup(api, github_token=OWN)
     assert api.delete(BASE).status_code == 200
-    assert updates.github_token("shop")[1] == "global"
+    assert updates.github_token("shop", "itsit-cz/IS")[1] == "global"
 
 
 def test_rejected_token_says_where_it_is_stored(api, github):
@@ -307,3 +313,72 @@ def test_rejected_token_says_where_it_is_stored(api, github):
     assert "v Nastavení" in setup(api)["error"]
     assert "u této aplikace" in setup(api, github_token=OWN)["error"]
     assert api.put(BASE, json={**OPTIONS, "github_token": "bad token"}).status_code == 400
+
+
+def add_repo(api, repo, token=""):
+    return api.put("/api/github/repos", json={"repo": repo, "token": token})
+
+
+def test_each_repository_uses_its_own_token(api, github):
+    one, two = "github_pat_" + "1" * 30, "github_pat_" + "2" * 30
+    assert add_repo(api, "itsit-cz/IS", one).json() == {"missing": []}
+    assert add_repo(api, "Drbanek/other", two).status_code == 200
+    github.calls.clear(); setup(api, repo="ITSIT-cz/is")
+    assert {auth for _, auth in github.calls} == {"Bearer " + one}, "names are case-insensitive"
+    assert updates.github_token("x", "drbanek/other") == (two, "repo")
+    listed = api.get("/api/github/repos")
+    assert [(r["repo"], r["token"], r["stacks"]) for r in listed.json()["repos"]] == [("Drbanek/other", True, []), ("itsit-cz/IS", True, ["shop"])]
+    assert one not in listed.text and one not in api.get(BASE).text
+    assert api.get(BASE).json()["repos"] == ["Drbanek/other", "itsit-cz/IS"]
+
+
+def test_empty_token_keeps_saved_one_and_delete_removes_it(api, github):
+    assert add_repo(api, "itsit-cz/IS", OWN).status_code == 200 and add_repo(api, "itsit-cz/is").status_code == 200
+    assert updates.get_repos() == {"itsit-cz/IS": OWN}
+    assert api.delete("/api/github/repos", params={"repo": "itsit-cz/IS"}).status_code == 200 and updates.get_repos() == {}
+
+
+def test_listed_public_repository_does_not_get_global_token(api, github):
+    assert add_repo(api, "itsit-cz/IS").status_code == 200
+    github.calls.clear(); setup(api)
+    assert {auth for _, auth in github.calls} == {None}
+
+
+def test_wrong_repository_or_token_is_not_saved(api, github):
+    for code, text in ((401, "odmítl token"), (404, "nenalezeno")):
+        github.fail = code
+        r = add_repo(api, "itsit-cz/IS", OWN)
+        assert r.status_code == 409 and text in r.text and OWN not in r.text
+    assert add_repo(api, "nonsense").status_code == 400 and updates.get_repos() == {}
+
+
+def test_missing_actions_permission_is_reported(api, github):
+    github.no_actions = True
+    assert add_repo(api, "itsit-cz/IS", OWN).json() == {"missing": ["Actions"]}
+
+
+def test_global_token_can_be_removed(api):
+    assert api.get("/api/github/repos").json()["global_token"]
+    assert api.delete("/api/github/global-token").status_code == 200
+    assert not api.get("/api/github/repos").json()["global_token"]
+
+
+def test_repository_is_suggested_by_owner(world, api):
+    world.files[10] = REPO.replace("itsit-cz/is:", "itsit-cz/is-api:")
+    assert api.get(BASE).json()["suggest"]["repo"] == "itsit-cz/is-api"
+    add_repo(api, "itsit-cz/IS")
+    assert api.get(BASE).json()["suggest"]["repo"] == "itsit-cz/IS"
+
+
+def test_only_administrator_manages_repositories(api):
+    from fastapi.testclient import TestClient
+    client = TestClient(core.app)
+    assert client.get("/api/github/repos").status_code in (401, 403)
+    assert client.put("/api/github/repos", json={"repo": "a/b"}).status_code in (401, 403)
+    core.app.dependency_overrides[core.require_csrf] = lambda: {"user": "somebody", "csrf": "x"}
+    try:
+        assert client.put("/api/github/repos", json={"repo": "a/b"}).status_code == 403
+        assert client.delete("/api/github/repos", params={"repo": "a/b"}).status_code == 403
+        assert client.delete("/api/github/global-token").status_code == 403
+    finally:
+        del core.app.dependency_overrides[core.require_csrf]
