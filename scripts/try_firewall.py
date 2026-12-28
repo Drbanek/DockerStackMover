@@ -62,6 +62,10 @@ def main():
                 sh("nft delete " + table)
                 ok = mgmt and not lan; failed |= not ok
                 print("%-5s %-30s z LAN: %s, z managementu: %s" % ("OK" if ok else "CHYBA", source, "projde" if lan else "blokováno", "projde" if mgmt else "blokováno"))
+            result = sh(f"bash {ROOT}/install/harden-firewall.sh --yes 10.200.0.1", check=False)
+            lan, mgmt = reachable("lan", "192.0.2.1"), reachable("mgmt", "10.200.0.11")
+            sh("systemctl restart dockerstackmover-firewall"); ok = result.returncode == 0 and mgmt and not lan and not reachable("lan", "192.0.2.1"); failed |= not ok
+            print("%-5s install/harden-firewall.sh%s" % ("OK" if ok else "CHYBA", "" if ok else " " + result.stdout + result.stderr))
         finally:
             sh("docker rm -f dsm-firewall-test; docker rmi dsm-firewall-test; ip link del v-lan; ip link del v-mgmt; ip netns del lan; ip netns del mgmt", check=False)
     sys.exit(1 if failed else 0)

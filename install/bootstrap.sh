@@ -157,8 +157,10 @@ nft delete table inet dockerstackmover-bootstrap >/dev/null 2>&1 || true
 FW_TMP=$(mktemp)
 cat >"$FW_TMP" <<EOF
 table inet dockerstackmover-bootstrap {
- chain input {
-  type filter hook input priority -10; policy accept;
+ # Docker redirects published ports before the input hook, so the check has to come earlier.
+ chain guard {
+  type filter hook prerouting priority -150; policy accept;
+  fib daddr type != local accept
   ct state established,related accept
   iifname "lo" accept
   iifname "wg-dsm" ip saddr $WG_MAIN_IP tcp dport 9001 accept

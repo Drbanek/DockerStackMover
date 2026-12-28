@@ -207,7 +207,7 @@ def _restore_route_ports(name, endpoint_id, compose, services, errors):
 def add_version(name, endpoint_id, compose, env, username, kind, status="deploying", message=""):
     with db() as conn:
         version_id = conn.execute("INSERT INTO stack_versions(stack_name,endpoint_id,compose,env_json,created_at,username,kind,status,message) VALUES(?,?,?,?,?,?,?,?,?)",
-                                  (name, int(endpoint_id), compose, json.dumps(env or []), utcnow(), username, kind, status, message)).lastrowid
+                                  (name, int(endpoint_id), compose, seal(json.dumps(env or [])), utcnow(), username, kind, status, message)).lastrowid
         conn.execute("DELETE FROM stack_versions WHERE stack_name=? AND id NOT IN (SELECT id FROM stack_versions WHERE stack_name=? ORDER BY id DESC LIMIT ?)",
                      (name, name, KEEP_VERSIONS))
     return version_id
@@ -221,7 +221,7 @@ def set_version(version_id, status, message=""):
 def get_versions(where, args):
     with db() as conn:
         rows = conn.execute("SELECT * FROM stack_versions WHERE " + where + " ORDER BY id DESC", args).fetchall()
-    return [{**dict(r), "env": json.loads(r["env_json"])} for r in rows]
+    return [{**dict(r), "env": json.loads(unseal(r["env_json"]) or "[]")} for r in rows]
 
 
 def remember_current(stack, previous, username):

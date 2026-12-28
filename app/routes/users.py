@@ -30,6 +30,7 @@ async def users_update(username: str, request: Request, session=Depends(require_
         if p.get("password"):
             if len(str(p["password"]))<10: raise HTTPException(400,"Password must have at least 10 characters")
             conn.execute("UPDATE app_users SET password_hash=?,permissions=?,enabled=?,updated_at=? WHERE username=?",(password_hash(str(p["password"])),",".join(sorted(perms)),enabled,utcnow(),username))
+            end_sessions(username,keep=session)
         else: conn.execute("UPDATE app_users SET permissions=?,enabled=?,updated_at=? WHERE username=?",(",".join(sorted(perms)),enabled,utcnow(),username))
     return {"ok":True}
 
@@ -38,4 +39,5 @@ async def users_delete(username: str, session=Depends(require_csrf)):
     if "admin" not in user_permissions(session.get("user","")): raise HTTPException(403,"Permission denied")
     if username==session.get("user"): raise HTTPException(400,"You cannot delete your own account")
     with db() as conn: conn.execute("DELETE FROM app_users WHERE username=?",(username,))
+    end_sessions(username)
     return {"ok":True}

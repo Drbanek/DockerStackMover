@@ -5,6 +5,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from .core import app, APP_VERSION
+from . import security  # noqa: F401  headers, SSH host keys
 from .routes import general, proxy, migration, capacity, dns, settings, users, operations, provisioning, bootstrap_infra, backups, stacks, updates, catalog
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"

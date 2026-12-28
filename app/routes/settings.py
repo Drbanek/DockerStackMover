@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 import httpx
 from ..core import *
+from ..security import client_address, login_allowed, login_succeeded
 
 @app.get("/api/setup/status")
 async def setup_status():
@@ -134,12 +135,17 @@ async def account_password(request: Request, session=Depends(require_csrf)):
     current = str(p.get("current_password") or "")
     new = str(p.get("new_password") or "")
     username = session["user"]
-    if not authenticate(username, current):
+    address = client_address(request)
+    if not login_allowed(username, address):
+        raise HTTPException(429, "Příliš mnoho neúspěšných pokusů. Zkus to znovu za 15 minut.")
+    if not await asyncio.to_thread(authenticate, username, current):
         raise HTTPException(403, "Current password is incorrect")
+    login_succeeded(username, address)
     if len(new) < 10:
         raise HTTPException(400, "New password must have at least 10 characters")
     with db() as conn:
         conn.execute("UPDATE app_users SET password_hash=?, updated_at=? WHERE username=?", (password_hash(new), utcnow(), username))
+    end_sessions(username, keep=session)
     return {"ok": True}
 
 

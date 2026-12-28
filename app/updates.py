@@ -100,7 +100,7 @@ def app_api_url():
 def get_repos():
     """{repository: token}; an empty token means a public repository."""
     with db() as conn:
-        return {r["repo"]: r["token"] for r in conn.execute("SELECT repo, token FROM github_repos ORDER BY repo COLLATE NOCASE").fetchall()}
+        return {r["repo"]: unseal(r["token"]) for r in conn.execute("SELECT repo, token FROM github_repos ORDER BY repo COLLATE NOCASE").fetchall()}
 
 
 def get_catalog_repos():
@@ -111,7 +111,7 @@ def get_catalog_repos():
 def save_repo(repo, token, catalog=False):
     with db() as conn:
         conn.execute("""INSERT INTO github_repos(repo,token,updated_at,catalog) VALUES(?,?,?,?)
-            ON CONFLICT(repo) DO UPDATE SET token=excluded.token, updated_at=excluded.updated_at, catalog=excluded.catalog""", (repo, token, utcnow(), int(catalog)))
+            ON CONFLICT(repo) DO UPDATE SET token=excluded.token, updated_at=excluded.updated_at, catalog=excluded.catalog""", (repo, seal(token), utcnow(), int(catalog)))
 
 
 def delete_repo(repo):

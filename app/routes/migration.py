@@ -1,4 +1,5 @@
 from ..core import *
+from ..security import client_address, login_allowed, login_succeeded
 from .general import *
 from ..dns_cutover import plan_dns_cutover, apply_dns_change, DNS_PROPAGATION_TIMEOUT
 from ..recovery import fail_migration, project_containers
@@ -240,9 +241,12 @@ async def migrate(stack_id: int, target_id: int, session=Depends(require_csrf)):
 @app.post("/api/login")
 async def login(request: Request):
     payload = await request.json(); user = str(payload.get("username", "")); password = str(payload.get("password", ""))
-    if not authenticate(user, password): raise HTTPException(401, "Invalid credentials")
-    token, csrf = new_session(); sessions[token]["user"] = user; response = Response(content=json.dumps({"ok": True, "csrf": csrf}), media_type="application/json")
-    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="strict", secure=False, max_age=28800); return response
+    address = client_address(request)
+    if not login_allowed(user, address): raise HTTPException(429, "Příliš mnoho neúspěšných pokusů. Zkus to znovu za 15 minut.")
+    if not await asyncio.to_thread(authenticate, user, password): raise HTTPException(401, "Invalid credentials")
+    login_succeeded(user, address)
+    token, csrf = new_session(user); response = Response(content=json.dumps({"ok": True, "csrf": csrf}), media_type="application/json")
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="strict", secure="https" in (request.url.scheme, request.headers.get("x-forwarded-proto", "").lower()), max_age=SESSION_SECONDS); return response
 
 @app.post("/api/logout")
 async def logout(request: Request):

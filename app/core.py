@@ -1,12 +1,13 @@
 import os
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 import re
 import httpx
 import asyncio
 import json
 import uuid
 import sqlite3
+import time
 import secrets
 import hashlib
 import hmac
@@ -14,6 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.responses import HTMLResponse, Response
+from .crypto import PREFIX as SEALED, seal, unseal
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -28,7 +30,7 @@ async def lifespan(_app):
     yield
     worker.cancel(); watcher.cancel()
 
-app = FastAPI(title="DC1 Mover", lifespan=lifespan)
+app = FastAPI(title="DC1 Mover", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 PORTAINER_URL = os.getenv("PORTAINER_URL", "").rstrip("/")
 PORTAINER_TOKEN = os.getenv("PORTAINER_TOKEN", "")
@@ -42,26 +44,37 @@ MOVER_USER = os.getenv("MOVER_USER", "admin")
 MOVER_PASSWORD = os.getenv("MOVER_PASSWORD", "")
 SESSION_SECRET = os.getenv("MOVER_SESSION_SECRET", "")
 SESSION_COOKIE = "dc1_mover_session"
+SESSION_SECONDS = 28800
+HASH_ROUNDS = 600000
 sessions = {}
 
-def password_hash(value, salt=None):
-    salt = salt or secrets.token_hex(16)
-    digest = hashlib.pbkdf2_hmac("sha256", value.encode(), salt.encode(), 310000).hex()
-    return salt + "$" + digest
+def password_hash(value):
+    salt = secrets.token_hex(16)
+    return str(HASH_ROUNDS) + "$" + salt + "$" + hashlib.pbkdf2_hmac("sha256", value.encode(), salt.encode(), HASH_ROUNDS).hex()
 
 def password_verify(value, stored):
     try:
-        salt, expected = stored.split("$", 1)
-        actual = password_hash(value, salt).split("$", 1)[1]
-        return hmac.compare_digest(actual, expected)
+        # Hashes made before DSM 2.9.0 have no number of rounds in front.
+        rounds, salt, expected = ("310000$" + stored if stored.count("$") == 1 else stored).split("$")
+        return hmac.compare_digest(hashlib.pbkdf2_hmac("sha256", value.encode(), salt.encode(), int(rounds)).hex(), expected)
     except Exception:
         return False
 
-def new_session():
+def new_session(user):
+    for old in [t for t, s in sessions.items() if _expired(s)]:
+        sessions.pop(old, None)
     token = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(32)
-    sessions[token] = {"user": MOVER_USER, "csrf": csrf}
+    sessions[token] = {"user": user, "csrf": csrf, "created": time.monotonic()}
     return token, csrf
+
+def _expired(session):
+    return time.monotonic() - session.setdefault("created", time.monotonic()) > SESSION_SECONDS
+
+def end_sessions(username, keep=None):
+    """After a password change or a removed account nobody may stay logged in."""
+    for token in [t for t, s in sessions.items() if s["user"] == username and s is not keep]:
+        sessions.pop(token, None)
 
 def user_permissions(username):
     with db() as conn:
@@ -79,13 +92,19 @@ def require_permission(*permissions):
 def current_session(request: Request):
     token = request.cookies.get(SESSION_COOKIE)
     session = sessions.get(token)
+    if session and (_expired(session) or not _enabled(session["user"])):
+        sessions.pop(token, None); session = None
     if not session:
         raise HTTPException(401, "Authentication required")
     return session
 
+def _enabled(username):
+    with db() as conn:
+        return conn.execute("SELECT 1 FROM app_users WHERE username=? AND enabled=1", (username,)).fetchone() is not None
+
 def require_csrf(request: Request, session=Depends(current_session)):
     supplied = request.headers.get("X-CSRF-Token", "")
-    if not hmac.compare_digest(supplied, session["csrf"]):
+    if not hmac.compare_digest(supplied.encode(), session["csrf"].encode()):
         raise HTTPException(403, "Invalid CSRF token")
     return session
 
@@ -251,7 +270,7 @@ def save_site(name, lan_cidr, management_octet, public_ip="", ssh_user="", proxy
 def get_endpoint_settings():
     with db() as conn:
         rows = conn.execute("SELECT * FROM endpoint_settings").fetchall()
-    return {int(r["endpoint_id"]): {"migration_enabled": bool(r["migration_enabled"]), "host_ip": r["host_ip"] or "", "lan_ip": r["lan_ip"] or "", "site": r["site"] or "", "public_ip": r["public_ip"] or "", "agent_url": r["agent_url"] or "", "agent_token": r["agent_token"] or "", "role": (r["role"] or "NONE").upper()} for r in rows}
+    return {int(r["endpoint_id"]): {"migration_enabled": bool(r["migration_enabled"]), "host_ip": r["host_ip"] or "", "lan_ip": r["lan_ip"] or "", "site": r["site"] or "", "public_ip": r["public_ip"] or "", "agent_url": r["agent_url"] or "", "agent_token": unseal(r["agent_token"]), "role": (r["role"] or "NONE").upper()} for r in rows}
 
 def save_endpoint_setting(endpoint_id, migration_enabled, host_ip="", site="", public_ip="", agent_url="", agent_token=None, role="NONE", lan_ip=""):
     with db() as conn:
@@ -263,7 +282,7 @@ def save_endpoint_setting(endpoint_id, migration_enabled, host_ip="", site="", p
             agent_token=CASE WHEN excluded.agent_token IS NULL THEN endpoint_settings.agent_token ELSE excluded.agent_token END,
             role=excluded.role, lan_ip=CASE WHEN excluded.lan_ip != '' THEN excluded.lan_ip ELSE endpoint_settings.lan_ip END, updated_at=excluded.updated_at
         """, (int(endpoint_id), 1 if migration_enabled else 0, (host_ip or "").strip(), (site or "").strip(), (public_ip or "").strip(),
-              (agent_url or "").strip().rstrip("/"), agent_token, (role or "NONE").upper(), (lan_ip or "").strip(), utcnow()))
+              (agent_url or "").strip().rstrip("/"), None if agent_token is None else seal(agent_token), (role or "NONE").upper(), (lan_ip or "").strip(), utcnow()))
 
 def get_stack_proxy_routes(stack_name):
     with db() as conn:
@@ -366,11 +385,11 @@ def job_step(job, name, state, message="", extra=None):
 def setting_get(key, default=""):
     with db() as conn:
         row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
-    return row["value"] if row else default
+    return unseal(row["value"]) if row else default
 
 def setting_set(key, value, secret=False):
     with db() as conn:
-        conn.execute("INSERT INTO app_settings(key,value,secret,updated_at) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, secret=excluded.secret, updated_at=excluded.updated_at", (key, str(value or ""), 1 if secret else 0, utcnow()))
+        conn.execute("INSERT INTO app_settings(key,value,secret,updated_at) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, secret=excluded.secret, updated_at=excluded.updated_at", (key, seal(value) if secret else str(value or ""), 1 if secret else 0, utcnow()))
 
 def setup_required():
     with db() as conn:
@@ -385,11 +404,53 @@ def create_admin(username, password):
 def authenticate(username, password):
     with db() as conn:
         row = conn.execute("SELECT password_hash, enabled FROM app_users WHERE username = ?", (username,)).fetchone()
-    if row:
-        return bool(row["enabled"]) and password_verify(password, row["password_hash"])
-    return bool(MOVER_PASSWORD) and hmac.compare_digest(username, MOVER_USER) and hmac.compare_digest(password, MOVER_PASSWORD)
+    # An unknown name takes as long as a wrong password, so names cannot be guessed by timing.
+    if not password_verify(password, row["password_hash"] if row else _NOBODY) or not row or not row["enabled"]:
+        return False
+    if not row["password_hash"].startswith(str(HASH_ROUNDS) + "$"):
+        with db() as conn:
+            conn.execute("UPDATE app_users SET password_hash=? WHERE username=? AND password_hash=?", (password_hash(password), username, row["password_hash"]))
+    return True
+
+_NOBODY = password_hash(secrets.token_hex(16))
+
+def seal_stored_secrets():
+    """Encrypt what older versions stored readable and remove the remains from the file."""
+    changed = 0
+    with db() as conn:
+        conn.execute("PRAGMA secure_delete=ON")
+        tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        for table, column, where in (("app_settings", "value", " AND secret=1"), ("endpoint_settings", "agent_token", ""), ("github_repos", "token", ""), ("stack_versions", "env_json", "")):
+            if table not in tables:
+                continue
+            for r in conn.execute("SELECT rowid AS id, " + column + " AS v FROM " + table + " WHERE " + column + " IS NOT NULL AND " + column + "!='' AND " + column + " NOT LIKE ?" + where, (SEALED + "%",)).fetchall():
+                conn.execute("UPDATE " + table + " SET " + column + "=? WHERE rowid=?", (seal(r["v"]), r["id"])); changed += 1
+        if "backup_destinations" in tables:
+            for r in conn.execute("SELECT id, config_json FROM backup_destinations").fetchall():
+                config = json.loads(r["config_json"]); sealed = seal_config(config)
+                if sealed != config:
+                    conn.execute("UPDATE backup_destinations SET config_json=? WHERE id=?", (json.dumps(sealed), r["id"])); changed += 1
+    if changed:
+        conn = db()
+        try:
+            conn.execute("VACUUM")
+        finally:
+            conn.close()
+    try:
+        os.chmod(DB_PATH, 0o600)
+    except OSError:
+        pass
+
+SECRET_CONFIG = ("password", "sftp_password", "token", "client_secret")
+
+def seal_config(config):
+    return {k: seal(v) if k in SECRET_CONFIG else v for k, v in config.items()}
+
+def unseal_config(config):
+    return {k: unseal(v) if k in SECRET_CONFIG else v for k, v in config.items()}
 
 init_db()
+seal_stored_secrets()
 PORTAINER_URL = setting_get("portainer_url", PORTAINER_URL).rstrip("/")
 PORTAINER_TOKEN = setting_get("portainer_token", PORTAINER_TOKEN)
 VAS_HOSTING_API_KEY = setting_get("vas_hosting_api_key", VAS_HOSTING_API_KEY)
@@ -416,18 +477,8 @@ def save_portainer_config(url, token):
     token = str(token or "").strip()
     if not url or not token:
         raise ValueError("Portainer URL and API token are required")
-    now = utcnow()
-    with db() as conn:
-        conn.execute(
-            "INSERT INTO app_settings(key,value,secret,updated_at) VALUES(?,?,0,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, secret=0, updated_at=excluded.updated_at",
-            ("portainer_url", url, now),
-        )
-        conn.execute(
-            "INSERT INTO app_settings(key,value,secret,updated_at) VALUES(?,?,1,?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, secret=1, updated_at=excluded.updated_at",
-            ("portainer_token", token, now),
-        )
+    setting_set("portainer_url", url)
+    setting_set("portainer_token", token, True)
     saved_url = str(setting_get("portainer_url", "") or "").strip().rstrip("/")
     saved_token = str(setting_get("portainer_token", "") or "").strip()
     if saved_url != url or not hmac.compare_digest(saved_token, token):

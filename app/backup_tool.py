@@ -139,7 +139,7 @@ async def run_tool(endpoint_id, script, files=None, mounts=(), env=None, collect
 def get_destinations():
     with db() as conn:
         rows = conn.execute("SELECT * FROM backup_destinations ORDER BY name").fetchall()
-    return [{**dict(r), "config": json.loads(r["config_json"])} for r in rows]
+    return [{**dict(r), "config": unseal_config(json.loads(r["config_json"]))} for r in rows]
 
 
 def get_destination(destination_id):
@@ -154,7 +154,7 @@ def save_destination(d):
         conn.execute("""INSERT INTO backup_destinations(id,name,type,endpoint_id,config_json,updated_at) VALUES(?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET name=excluded.name, endpoint_id=excluded.endpoint_id,
             config_json=excluded.config_json, updated_at=excluded.updated_at""",
-            (d["id"], d["name"], d["type"], int(d["endpoint_id"]), json.dumps(d["config"]), utcnow()))
+            (d["id"], d["name"], d["type"], int(d["endpoint_id"]), json.dumps(seal_config(d["config"])), utcnow()))
 
 
 def _destination_files(d):

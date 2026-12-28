@@ -7,18 +7,10 @@ import json
 import queue
 import uuid
 
-import paramiko
 from fastapi import Depends, HTTPException, Request
 
+from ..security import forget_host, ssh_connect as _ssh
 from ..core import app, require_csrf, require_permission, user_permissions, client, save_endpoint_setting, get_endpoint_settings, get_sites, get_site, save_site, next_management_octet, setting_get, setting_set
-
-
-def _ssh(host, port, username, password):
-    c = paramiko.SSHClient()
-    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    c.connect(hostname=host, port=int(port or 22), username=username, password=password,
-              timeout=10, banner_timeout=10, auth_timeout=10)
-    return c
 
 
 def _run(c, command, password=None, timeout=300):
@@ -96,6 +88,7 @@ netplan generate
 nohup sh -c 'sleep 2; netplan apply' >/tmp/dsm-netplan.log 2>&1 &"""
             _run(target,netcmd,password)
             target.close(); target=None
+            forget_host(host,ssh_port)  # the next new server can get this temporary address
             last=None
             for _ in range(20):
                 time.sleep(2)
@@ -331,8 +324,10 @@ ss -lnt | grep -Eq '[:.]443[[:space:]]'"""
 mkdir -p /etc/dockerstackmover
 cat >/etc/dockerstackmover/firewall.nft <<'DSMFW'
 table inet dockerstackmover-bootstrap {{
- chain input {{
-  type filter hook input priority -10; policy accept;
+ # Docker redirects published ports before the input hook, so the check has to come earlier.
+ chain guard {{
+  type filter hook prerouting priority -150; policy accept;
+  fib daddr type != local accept
   ct state established,related accept
   iifname lo accept
   iifname "wg-dsm" ip saddr {hub_mgmt_ip} tcp dport 9001 accept
