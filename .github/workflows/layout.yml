@@ -1,0 +1,34 @@
+name: Vzhled
+
+# Projde všechny stránky v jádru Safari na rozměrech iPhone Duo, zavřeného i otevřeného.
+on:
+  push:
+    paths: ['app/static/**', 'scripts/try_layout.py', 'tests/layout_server.py', '.github/workflows/layout.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  iphone-duo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -q -r requirements.txt pytest==9.1.1 playwright && playwright install --with-deps webkit
+      # Písmo iPhonu na Linuxu není, Inter má nejbližší šířku znaků.
+      - run: |
+          sudo apt-get install -y -q fonts-inter
+          mkdir -p ~/.config/fontconfig
+          echo '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><match target="pattern"><test name="family"><string>system-ui</string></test><edit name="family" mode="assign" binding="strong"><string>Inter</string></edit></match><match target="pattern"><test name="family"><string>sans-serif</string></test><edit name="family" mode="prepend" binding="strong"><string>Inter</string></edit></match></fontconfig>' > ~/.config/fontconfig/fonts.conf
+          fc-cache -f && fc-match system-ui
+      - run: mkdir -p /tmp/obrazky && python scripts/try_layout.py webkit /tmp/obrazky
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: obrazky
+          path: /tmp/obrazky
+          retention-days: 7

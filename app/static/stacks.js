@@ -165,7 +165,7 @@ function renderCertOverview(){
     const real=c.not_after&&!c.default_cert;html+="<tr class='cert-"+lvl+"'><td><a href='https://"+esc(c.host)+"' target='_blank' rel='noopener'>"+esc(c.host)+"</a></td><td><a href='#"+(c.stack_id?"stacks/"+Number(c.stack_id):"stacks")+"'>"+esc(c.stack||"—")+"</a></td><td>"+esc(real?certIssuer(c):"—")+"</td><td>"+esc(real?fmtCertDate(c.not_before):"—")+"</td><td>"+esc(real?fmtCertDate(c.not_after):"—")+"</td><td>"+(real&&c.days_left!=null?esc(c.days_left)+" dní":"—")+"</td><td class='cert"+(lvl==="ok"?"Ok":lvl==="warn"?"Warn":lvl==="bad"?"Bad":"Pending")+"'>"+stateTxt+taskNote+"</td><td>"+(c.stack_id&&(typeof hasPerm!=="function"||hasPerm("migrations"))?"<button class='secondary' data-renew='"+i+"'"+(lvl==="pending"?" disabled":"")+">Vygenerovat nový</button>":"")+"</td></tr>"});
    html+="</tbody></table></div>";
    if(certOverview.errors&&certOverview.errors.length)html+="<div class='error rbHelp'>"+certOverview.errors.map(esc).join("<br>")+"</div>";
-   box.innerHTML=html;
+   box.innerHTML=html;labelCells(box.querySelector("table"));
    box.querySelectorAll("[data-renew]").forEach(b=>{const c=certs[Number(b.dataset.renew)];b.onclick=()=>renewStackCert(c.stack_id,c.host)});
   }
  }

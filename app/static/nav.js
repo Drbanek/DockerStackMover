@@ -50,7 +50,23 @@ function loading(box,text){if(box&&!box.dataset.ready)box.innerHTML="<div class=
 function loaded(box){if(box)box.dataset.ready="1"}
 function navLinks(box,items,active,href){
  box.innerHTML="";items.forEach(x=>{const a=document.createElement("a");a.href="#"+href(x);a.textContent=navLabel(x);if(x.id===active){a.className="active";a.setAttribute("aria-current","page")}box.appendChild(a)});
- const now=box.querySelector(".active");if(now&&box.scrollWidth>box.clientWidth)box.scrollLeft=now.offsetLeft-box.offsetLeft-20;
+ showActiveTab(box);box.onscroll=()=>fadeTabs(box);
+}
+/* Keep the open tab in sight and hint by a fade that more of them are aside. */
+function showActiveTab(box){
+ const now=box.querySelector(".active");if(now&&box.scrollWidth>box.clientWidth)box.scrollLeft=now.offsetLeft-box.offsetLeft-(box.clientWidth-now.offsetWidth)/2;
+ fadeTabs(box);
+}
+function fadeTabs(box){
+ box.classList.toggle("moreLeft",box.scrollLeft>4);box.classList.toggle("moreRight",box.scrollLeft+box.clientWidth<box.scrollWidth-4);
+}
+/* Opening or closing a foldable phone changes the width without loading the page again. */
+const navWidths=new ResizeObserver(list=>list.forEach(x=>showActiveTab(x.target)));
+["mainNav","subNav","stackTabs"].forEach(id=>navWidths.observe(document.getElementById(id)));
+/* On a narrow screen a table turns into cards and every value needs its name. */
+function labelCells(table){
+ const names=[...table.querySelectorAll("thead th")].map(x=>x.textContent);
+ table.classList.add("cardTable");table.querySelectorAll("tbody tr").forEach(tr=>[...tr.children].forEach((td,i)=>{td.dataset.label=names[i]||""}));
 }
 function resolveView(){
  const pages=NAV.filter(navAllowed);if(!pages.length)return null;
